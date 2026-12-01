@@ -12,21 +12,20 @@ import {
   PlusCircle
 } from "lucide-react";
 import BrandLogo from "@/components/BrandLogo";
+import FestivalBanner from "@/components/FestivalBanner";
 
 export default function Navbar() {
+  const pathname = usePathname();
   const [isOpen, setIsOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
-
-  const pathname = usePathname();
-  if (pathname?.startsWith("/launch")) return null;
   const [mediaDropdownOpen, setMediaDropdownOpen] = useState(false);
   const [projectsDropdownOpen, setProjectsDropdownOpen] = useState(false);
 
   useEffect(() => {
-    if (pathname.startsWith("/media")) {
+    if (pathname?.startsWith("/media")) {
       setMediaDropdownOpen(true);
     }
-    if (pathname.startsWith("/projects") || pathname.startsWith("/events")) {
+    if (pathname?.startsWith("/projects") || pathname?.startsWith("/events")) {
       setProjectsDropdownOpen(true);
     }
   }, [pathname]);
@@ -36,6 +35,8 @@ export default function Navbar() {
     window.addEventListener("scroll", handleScroll);
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
+
+  if (pathname?.startsWith("/launch")) return null;
 
   const navLinks = [
     { name: "HOME", href: "/" },
@@ -55,9 +56,12 @@ export default function Navbar() {
             : "bg-transparent py-4 sm:py-5"
         }`}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between w-full gap-2 sm:gap-4">
           {/* Left: Official Rotaract & SLTC Campus Brand Logo */}
           <BrandLogo />
+
+          {/* Center: Festival Greeting between Logo and Join Us */}
+          <FestivalBanner />
 
           {/* Right Header Controls */}
           <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">

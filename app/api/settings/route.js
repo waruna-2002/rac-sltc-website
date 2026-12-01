@@ -41,6 +41,13 @@ export const defaultSiteContent = {
   // Media / Newsletter
   newsletterTitle: "Rotaract SLTC Official Quarterly Gazette",
   newsletterLink: "https://rotaract.sltc.ac.lk/gazette.pdf",
+
+  // Festival & Seasonal Mode
+  festivalModeEnabled: false,
+  festivalType: "christmas",
+  festivalSnowEnabled: true,
+  festivalBannerEnabled: true,
+  festivalGreetingText: "🎄 Season's Greetings from Rotaract Club of SLTC! Wishing you a Merry Christmas & a Joyous New Year! ✨",
 };
 
 // GET /api/settings - Retrieve global website CMS content (Public)

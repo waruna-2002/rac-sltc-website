@@ -2,6 +2,7 @@ import "./globals.css";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
 import AmbientBackground from "../components/AmbientBackground";
+import SnowEffect from "../components/SnowEffect";
 import { AdminProvider } from "../context/AdminContext";
 import LaunchGate from "../components/LaunchGate";
 
@@ -157,6 +158,7 @@ export default function RootLayout({ children }) {
         <AdminProvider>
           <LaunchGate>
             <AmbientBackground />
+            <SnowEffect />
             <Navbar />
             <main className="flex-grow relative">{children}</main>
             <Footer />

@@ -49,6 +49,19 @@ export default function ComingSoonCountdown({ onUnlock, initialConfig }) {
     return () => clearInterval(timer);
   }, [calculateTime]);
 
+  const triggerLiveReveal = useCallback(() => {
+    setIsLiveRevealed(true);
+    fireLaunchCelebration();
+
+    setTimeout(() => {
+      if (typeof window !== "undefined") {
+        window.location.href = "/";
+      } else if (onUnlock) {
+        onUnlock();
+      }
+    }, 3800);
+  }, [onUnlock]);
+
   // Adaptive Polling for Stage Launch
   useEffect(() => {
     let isMounted = true;
@@ -88,20 +101,7 @@ export default function ComingSoonCountdown({ onUnlock, initialConfig }) {
       isMounted = false;
       clearInterval(interval);
     };
-  }, [targetDateStr]);
-
-  const triggerLiveReveal = () => {
-    setIsLiveRevealed(true);
-    fireLaunchCelebration();
-
-    setTimeout(() => {
-      if (typeof window !== "undefined") {
-        window.location.href = "/";
-      } else if (onUnlock) {
-        onUnlock();
-      }
-    }, 3800);
-  };
+  }, [targetDateStr, triggerLiveReveal]);
 
   const padZero = (n) => String(n).padStart(2, "0");
 

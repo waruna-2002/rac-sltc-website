@@ -46,6 +46,7 @@ import { useAdmin } from "@/context/AdminContext";
 import AdminLoginPortal from "@/components/admin/AdminLoginPortal";
 import VisualSiteCustomizer from "@/components/admin/VisualSiteCustomizer";
 import LaunchControlPanel from "@/components/admin/LaunchControlPanel";
+import FestivalControlPanel from "@/components/admin/FestivalControlPanel";
 import Input from "@/components/ui/Input";
 import Button from "@/components/ui/Button";
 import Link from "next/link";
@@ -1455,6 +1456,20 @@ function AdminDashboardInner() {
               <Rocket className="w-3.5 h-3.5" />
               <span>Launch Control</span>
             </button>
+
+            <button
+              onClick={() => setActiveTab("festival")}
+              className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all cursor-pointer flex items-center gap-1.5 ${
+                activeTab === "festival"
+                  ? "bg-emerald-600 text-white shadow-lg shadow-emerald-600/30"
+                  : "text-emerald-400 hover:text-white hover:bg-emerald-950/40 border border-emerald-500/30"
+              }`}
+            >
+              <span>🎄 Festival Mode</span>
+              {siteContent?.festivalModeEnabled && (
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              )}
+            </button>
           </>
         )}
       </div>
@@ -2685,6 +2700,16 @@ function AdminDashboardInner() {
       {/* TAB 9: LAUNCH CONTROL CENTER */}
       {isSuperAdmin && activeTab === "launch" && (
         <LaunchControlPanel />
+      )}
+
+      {/* TAB 10: FESTIVAL & SEASONAL THEME */}
+      {isSuperAdmin && activeTab === "festival" && (
+        <FestivalControlPanel
+          siteContent={siteContent}
+          setSiteContent={setSiteContent}
+          onSave={handleSaveSiteCMS}
+          showToast={showToast}
+        />
       )}
 
       {/* EDIT PROJECT MODAL */}

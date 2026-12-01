@@ -40,8 +40,6 @@ const Icons = {
 
 export default function Footer() {
   const pathname = usePathname();
-  if (pathname?.startsWith("/launch") || pathname?.startsWith("/admin")) return null;
-
   const [email, setEmail] = useState("");
   const [site, setSite] = useState({
     address: "SLTC Research University, Ingiriya Road, Padukka, Sri Lanka",
@@ -76,6 +74,8 @@ export default function Footer() {
 
     return () => window.removeEventListener("rotaract_site_content_updated", handleUpdate);
   }, []);
+
+  if (pathname?.startsWith("/launch") || pathname?.startsWith("/admin")) return null;
 
   const handleSubscribe = (e) => {
     e.preventDefault();

@@ -1,8 +1,8 @@
 {
-  "mode": "COUNTDOWN",
-  "isLaunched": false,
-  "targetDate": "2026-11-21T15:00:00+05:30",
-  "launchedAt": null,
-  "launchedBy": null,
+  "mode": "LAUNCHED",
+  "isLaunched": true,
+  "targetDate": "2026-11-21T18:30:00+05:30",
+  "launchedAt": "2026-11-21T12:51:18.095Z",
+  "launchedBy": "Chief Guest",
   "zeroMessage": "Standing by for Official Ignition by the Chief Guest..."
 }
