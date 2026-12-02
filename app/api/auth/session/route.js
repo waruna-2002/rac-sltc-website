@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
-import { getSession } from "@/lib/serverAuth";
+import { getSession, getAdminPortalPath } from "@/lib/serverAuth";
 
 export async function GET(request) {
   try {
-    const session = getSession(request);
+    const session = await getSession(request);
 
     if (session.authenticated) {
       return NextResponse.json({
         authenticated: true,
         role: session.role,
+        portalPath: getAdminPortalPath(),
       });
     }
 

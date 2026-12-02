@@ -34,6 +34,14 @@ const AdminUserSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    tokenVersion: {
+      type: Number,
+      default: 1,
+    },
+    passwordChangedAt: {
+      type: Date,
+      default: null,
+    },
     trustedDevices: {
       type: [TrustedDeviceSchema],
       default: [],

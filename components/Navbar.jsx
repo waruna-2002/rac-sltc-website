@@ -36,7 +36,7 @@ export default function Navbar() {
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
-  if (pathname?.startsWith("/launch")) return null;
+  if (pathname?.startsWith("/launch") || pathname?.startsWith("/christmasgame")) return null;
 
   const navLinks = [
     { name: "HOME", href: "/" },
@@ -44,6 +44,7 @@ export default function Navbar() {
     { name: "OUR PEOPLE", href: "/our-people" },
     { name: "PROJECTS", href: "/projects" },
     { name: "MEDIA", href: "/media" },
+    { name: "CHRISTMAS GAME", href: "/christmasgame" },
   ];
 
   return (

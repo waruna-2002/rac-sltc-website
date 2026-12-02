@@ -5,6 +5,7 @@ import NotificationSubscriber from "@/models/NotificationSubscriber";
 import webpush from "@/lib/webPush";
 import nodemailer from "nodemailer";
 import { getSession } from "@/lib/serverAuth";
+import { logSecurityEvent, maskEmail } from "@/lib/socLogger";
 
 export async function POST(request) {
   try {
@@ -12,12 +13,19 @@ export async function POST(request) {
     const authHeader = request.headers.get("authorization");
     const cronSecret = process.env.CRON_SECRET;
 
-    // Check authorization: Admin session OR Bearer cron secret
     const isAuthorized =
-      (session?.authenticated && (session.role === "super_admin" || session.role === "project_editor")) ||
+      (session?.authenticated &&
+        (session.role === "super_admin" || session.role === "project_editor")) ||
       (cronSecret && authHeader === `Bearer ${cronSecret}`);
 
     if (!isAuthorized) {
+      await logSecurityEvent({
+        eventType: "ADMIN_ACCESS_DENIED",
+        severity: "MEDIUM",
+        request,
+        outcome: "DENIED",
+        details: { scope: "send_reminders" },
+      });
       return NextResponse.json(
         { success: false, error: "Unauthorized access to reminder dispatcher." },
         { status: 401 }
@@ -26,7 +34,6 @@ export async function POST(request) {
 
     await dbConnect();
 
-    // 1. Calculate time window: Events occurring tomorrow or within the next 48 hours
     const today = new Date();
     const tomorrow = new Date(today);
     tomorrow.setDate(tomorrow.getDate() + 1);
@@ -34,7 +41,6 @@ export async function POST(request) {
     const todayStr = today.toISOString().split("T")[0];
     const tomorrowStr = tomorrow.toISOString().split("T")[0];
 
-    // Find upcoming approved events happening today or tomorrow
     const upcomingEvents = await Event.find({
       approvalStatus: { $in: ["approved", null] },
       status: "upcoming",
@@ -50,7 +56,6 @@ export async function POST(request) {
       });
     }
 
-    // 2. Fetch active subscribers
     const subscribers = await NotificationSubscriber.find({ active: true });
 
     let pushSuccess = 0;
@@ -60,7 +65,6 @@ export async function POST(request) {
 
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
 
-    // Prepare transporter for email reminders
     let transporter = null;
     if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
       transporter = nodemailer.createTransport({
@@ -74,7 +78,6 @@ export async function POST(request) {
       });
     }
 
-    // Loop through upcoming events to notify
     for (const ev of upcomingEvents) {
       const isTomorrow = ev.date === tomorrowStr;
       const timingLabel = isTomorrow ? "Tomorrow" : "Today";
@@ -86,7 +89,6 @@ export async function POST(request) {
         icon: ev.image || "/images/rotaract-sltc-clean-logo.png",
       });
 
-      // Send to Push Subscribers
       for (const sub of subscribers.filter((s) => s.type === "push")) {
         try {
           await webpush.sendNotification(
@@ -99,14 +101,12 @@ export async function POST(request) {
           pushSuccess++;
         } catch (err) {
           pushFailed++;
-          // If endpoint has expired or unsubscribed, mark as inactive
           if (err.statusCode === 410 || err.statusCode === 404) {
             await NotificationSubscriber.findByIdAndUpdate(sub._id, { active: false });
           }
         }
       }
 
-      // Send to Email Subscribers
       if (transporter) {
         for (const sub of subscribers.filter((s) => s.type === "email" && s.email)) {
           try {
@@ -145,11 +145,26 @@ export async function POST(request) {
             emailSuccess++;
           } catch (mErr) {
             emailFailed++;
-            console.error("Email reminder error for:", sub.email, mErr.message);
+            console.error("Email reminder error for:", maskEmail(sub.email), mErr.message);
           }
         }
       }
     }
+
+    await logSecurityEvent({
+      eventType: "REMINDERS_DISPATCHED",
+      severity: "INFO",
+      actor: session?.authenticated
+        ? { email: session.email, role: session.role }
+        : { email: "cron", role: "system" },
+      request,
+      outcome: "SUCCESS",
+      details: {
+        eventsCount: upcomingEvents.length,
+        pushSuccess,
+        emailSuccess,
+      },
+    });
 
     return NextResponse.json({
       success: true,

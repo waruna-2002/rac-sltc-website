@@ -5,8 +5,8 @@ import mongoose from "mongoose";
 import { memoryStore } from "@/lib/memoryStore";
 import { requireAdmin } from "@/lib/serverAuth";
 import { sanitizeInput, sanitizeUrl } from "@/lib/security";
+import { logSecurityEvent } from "@/lib/socLogger";
 
-// GET /api/events/[id] - Public event details
 export async function GET(request, { params }) {
   const { id } = await params;
   try {
@@ -30,30 +30,29 @@ export async function GET(request, { params }) {
   return NextResponse.json({ success: false, error: "Event not found" }, { status: 404 });
 }
 
-// PATCH /api/events/[id] - Update event details / Approve / Reject (Admin Only)
 export async function PATCH(request, { params }) {
-  const auth = requireAdmin(request, ["super_admin", "project_editor"]);
+  const auth = await requireAdmin(request, ["super_admin", "project_editor"]);
   if (!auth.authorized) {
     return auth.response;
   }
 
   const { id } = await params;
-  const body = await request.json();
+  const body = await request.json().catch(() => ({}));
   const updates = {};
 
   if (body.title) updates.title = sanitizeInput(body.title.trim());
   if (body.subtitle !== undefined) updates.subtitle = sanitizeInput(body.subtitle);
   if (body.description) updates.description = sanitizeInput(body.description.trim());
   if (body.avenue) updates.avenue = sanitizeInput(body.avenue);
-  if (body.date) updates.date = body.date;
+  if (body.date) updates.date = sanitizeInput(String(body.date));
   if (body.time) updates.time = sanitizeInput(body.time);
   if (body.location) updates.location = sanitizeInput(body.location);
   if (body.image !== undefined) updates.image = sanitizeUrl(body.image);
   if (body.registrationLink) updates.registrationLink = sanitizeUrl(body.registrationLink);
   if (body.registrationOpen !== undefined) updates.registrationOpen = Boolean(body.registrationOpen);
   if (body.featured !== undefined) updates.featured = Boolean(body.featured);
-  if (body.status) updates.status = body.status;
-  if (body.approvalStatus) updates.approvalStatus = sanitizeInput(body.approvalStatus); // "approved" | "rejected" | "pending"
+  if (body.status) updates.status = sanitizeInput(String(body.status));
+  if (body.approvalStatus) updates.approvalStatus = sanitizeInput(body.approvalStatus);
   if (body.submittedBy) updates.submittedBy = sanitizeInput(body.submittedBy);
   if (body.submitterEmail) updates.submitterEmail = sanitizeInput(body.submitterEmail);
   if (Array.isArray(body.tags)) updates.tags = body.tags.map((t) => sanitizeInput(String(t)));
@@ -62,8 +61,19 @@ export async function PATCH(request, { params }) {
     await dbConnect();
 
     if (mongoose.Types.ObjectId.isValid(id)) {
-      const updated = await Event.findByIdAndUpdate(id, updates, { new: true, runValidators: true });
+      const updated = await Event.findByIdAndUpdate(id, updates, {
+        new: true,
+        runValidators: true,
+      });
       if (updated) {
+        await logSecurityEvent({
+          eventType: "EVENT_UPDATED",
+          severity: "INFO",
+          actor: { email: auth.email, role: auth.role },
+          request,
+          outcome: "SUCCESS",
+          details: { eventId: id, approvalStatus: updates.approvalStatus },
+        });
         return NextResponse.json({
           success: true,
           message: "Event updated successfully",
@@ -75,7 +85,6 @@ export async function PATCH(request, { params }) {
     console.warn("PATCH /api/events/[id] DB error:", error.message);
   }
 
-  // Memory fallback update
   const idx = (memoryStore.events || []).findIndex((e) => (e._id || e.id) === id);
   if (idx !== -1) {
     memoryStore.events[idx] = { ...memoryStore.events[idx], ...updates };
@@ -89,9 +98,8 @@ export async function PATCH(request, { params }) {
   return NextResponse.json({ success: false, error: "Event not found" }, { status: 404 });
 }
 
-// DELETE /api/events/[id] - Delete an event (Admin Only)
 export async function DELETE(request, { params }) {
-  const auth = requireAdmin(request, ["super_admin", "project_editor"]);
+  const auth = await requireAdmin(request, ["super_admin", "project_editor"]);
   if (!auth.authorized) {
     return auth.response;
   }
@@ -104,6 +112,14 @@ export async function DELETE(request, { params }) {
     if (mongoose.Types.ObjectId.isValid(id)) {
       const deleted = await Event.findByIdAndDelete(id);
       if (deleted) {
+        await logSecurityEvent({
+          eventType: "EVENT_DELETED",
+          severity: "MEDIUM",
+          actor: { email: auth.email, role: auth.role },
+          request,
+          outcome: "SUCCESS",
+          details: { eventId: id },
+        });
         return NextResponse.json({
           success: true,
           message: "Event deleted successfully",
@@ -114,7 +130,6 @@ export async function DELETE(request, { params }) {
     console.warn("DELETE /api/events/[id] DB error:", error.message);
   }
 
-  // Memory fallback delete
   const initialLen = (memoryStore.events || []).length;
   memoryStore.events = (memoryStore.events || []).filter((e) => (e._id || e.id) !== id);
   if (memoryStore.events.length < initialLen) {

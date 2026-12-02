@@ -1,7 +1,15 @@
 import { NextResponse } from "next/server";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { v2 as cloudinary } from "cloudinary";
+import {
+  getClientIp,
+  checkServerRateLimit,
+  rateLimitExceededResponse,
+} from "@/lib/serverRateLimit";
+import { validateUploadedFile } from "@/lib/fileValidation";
+import { logSecurityEvent } from "@/lib/socLogger";
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -9,11 +17,32 @@ cloudinary.config({
   api_secret: process.env.CLOUDINARY_API_SECRET,
 });
 
-// Allow file uploads up to 100MB as specified by Rotaract SLTC membership instructions
 export const dynamic = "force-dynamic";
+
+const MAX_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB max limit
+const ALLOWED_EXTS = [".jpg", ".png", ".webp", ".pdf", ".gif", ".doc", ".docx"];
 
 export async function POST(req) {
   try {
+    const ip = getClientIp(req);
+    const rateCheck = checkServerRateLimit(`upload-member-doc:${ip}`, {
+      limit: 10,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!rateCheck.allowed) {
+      await logSecurityEvent({
+        eventType: "UPLOAD_REJECTED",
+        severity: "MEDIUM",
+        request: req,
+        outcome: "DENIED",
+        details: { reason: "rate_limit", endpoint: "/api/upload/member-doc" },
+      });
+      return rateLimitExceededResponse(
+        rateCheck.resetInSeconds,
+        "Too many document upload attempts. Please wait a few minutes."
+      );
+    }
+
     const formData = await req.formData();
     const file = formData.get("file");
 
@@ -24,11 +53,9 @@ export async function POST(req) {
       );
     }
 
-    // 100 MB max limit check (100 * 1024 * 1024)
-    const MAX_SIZE = 100 * 1024 * 1024;
-    if (file.size > MAX_SIZE) {
+    if (file.size > MAX_SIZE_BYTES) {
       return NextResponse.json(
-        { success: false, error: "File exceeds maximum size of 100 MB." },
+        { success: false, error: "File exceeds maximum allowed size of 15 MB." },
         { status: 400 }
       );
     }
@@ -41,7 +68,8 @@ export async function POST(req) {
       return NextResponse.json(
         {
           success: false,
-          error: "Unsupported file type. Please upload a PDF, document, or image (JPG, PNG, WEBP, PDF).",
+          error:
+            "Unsupported file type. Please upload a PDF, document, or image (JPG, PNG, WEBP, PDF).",
         },
         { status: 400 }
       );
@@ -50,6 +78,21 @@ export async function POST(req) {
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
+    const magicCheck = validateUploadedFile(buffer, originalName, ALLOWED_EXTS);
+    if (!magicCheck.valid) {
+      await logSecurityEvent({
+        eventType: "UPLOAD_REJECTED",
+        severity: "HIGH",
+        request: req,
+        outcome: "DENIED",
+        details: { reason: magicCheck.error, fileName: originalName },
+      });
+      return NextResponse.json(
+        { success: false, error: magicCheck.error },
+        { status: 400 }
+      );
+    }
+
     // 1. Primary Storage: Cloudinary CDN
     if (
       process.env.CLOUDINARY_CLOUD_NAME &&
@@ -57,7 +100,7 @@ export async function POST(req) {
       process.env.CLOUDINARY_API_KEY
     ) {
       try {
-        const isDocOrPdf = extension === ".pdf" || extension === ".doc" || extension === ".docx";
+        const isDocOrPdf = [".pdf", ".doc", ".docx"].includes(magicCheck.detected.ext);
         const sanitizedBase = path
           .basename(originalName, extension)
           .replace(/[^a-zA-Z0-9-_]/g, "_")
@@ -69,7 +112,7 @@ export async function POST(req) {
               {
                 folder: "rotaract_sltc/member_slips",
                 resource_type: isDocOrPdf ? "raw" : "image",
-                public_id: `${Date.now()}_${sanitizedBase}${isDocOrPdf ? extension : ""}`,
+                public_id: `${Date.now()}_${sanitizedBase}${isDocOrPdf ? magicCheck.detected.ext : ""}`,
               },
               (error, result) => {
                 if (error) reject(error);
@@ -84,42 +127,46 @@ export async function POST(req) {
           url: uploadResult.secure_url,
           fileName: originalName,
           fileSize: file.size,
-          mimeType: file.type || extension,
+          mimeType: magicCheck.detected.mime,
           provider: "cloudinary",
         });
       } catch (cloudErr) {
-        console.warn("Cloudinary slip upload failed, falling back to local disk:", cloudErr.message);
+        console.warn("Cloudinary slip upload failed:", cloudErr.message);
       }
     }
 
-    // 2. Fallback Storage: Local Disk
-    const uploadsDir = path.join(process.cwd(), "public", "uploads");
-    if (!fs.existsSync(uploadsDir)) {
-      fs.mkdirSync(uploadsDir, { recursive: true });
+    // 2. Fallback Storage: Private directory (never public/uploads/) served only to authenticated admins
+    const privateBase =
+      process.env.VERCEL === "1"
+        ? path.join(os.tmpdir(), "rac_private_uploads")
+        : path.join(process.cwd(), ".private_uploads");
+
+    if (!fs.existsSync(privateBase)) {
+      fs.mkdirSync(privateBase, { recursive: true });
     }
 
     const sanitizedBase = path
       .basename(originalName, extension)
       .replace(/[^a-zA-Z0-9-_]/g, "_")
       .slice(0, 40);
-    const fileName = `${Date.now()}_${sanitizedBase}${extension}`;
-    const filePath = path.join(uploadsDir, fileName);
+    const fileName = `${Date.now()}_${sanitizedBase}${magicCheck.detected.ext}`;
+    const filePath = path.join(privateBase, fileName);
 
     await fs.promises.writeFile(filePath, buffer);
-    const publicUrl = `/uploads/${fileName}`;
+    const protectedUrl = `/api/upload/private?file=${encodeURIComponent(fileName)}`;
 
     return NextResponse.json({
       success: true,
-      url: publicUrl,
+      url: protectedUrl,
       fileName: originalName,
       fileSize: file.size,
-      mimeType: file.type || extension,
-      provider: "local",
+      mimeType: magicCheck.detected.mime,
+      provider: "private_fallback",
     });
   } catch (error) {
     console.error("Upload error in /api/upload/member-doc:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to upload file." },
+      { success: false, error: "Failed to upload file." },
       { status: 500 }
     );
   }

@@ -5,10 +5,10 @@ import mongoose from "mongoose";
 import { requireAdmin } from "@/lib/serverAuth";
 import { memoryStore } from "@/lib/memoryStore";
 import { deleteCloudinaryFile } from "@/lib/cloudinaryCleanup";
+import { logSecurityEvent } from "@/lib/socLogger";
 
-// PATCH /api/members/[id] - Update registration status (Super Admin Only)
 export async function PATCH(request, { params }) {
-  const auth = requireAdmin(request, ["super_admin"]);
+  const auth = await requireAdmin(request, ["super_admin"]);
   if (!auth.authorized) {
     return auth.response;
   }
@@ -19,7 +19,11 @@ export async function PATCH(request, { params }) {
 
   if (!status || !["pending", "contacted", "approved", "rejected"].includes(status)) {
     return NextResponse.json(
-      { success: false, error: "Invalid status value. Must be pending, contacted, approved, or rejected." },
+      {
+        success: false,
+        error:
+          "Invalid status value. Must be pending, contacted, approved, or rejected.",
+      },
       { status: 400 }
     );
   }
@@ -35,11 +39,19 @@ export async function PATCH(request, { params }) {
       );
 
       if (updated) {
-        // Also update memoryStore if present
         if (Array.isArray(memoryStore.members)) {
           const idx = memoryStore.members.findIndex((m) => (m._id || m.id) === id);
           if (idx >= 0) memoryStore.members[idx].status = status;
         }
+
+        await logSecurityEvent({
+          eventType: "MEMBER_STATUS_UPDATED",
+          severity: "INFO",
+          actor: { email: auth.email, role: auth.role },
+          request,
+          outcome: "SUCCESS",
+          details: { memberId: id, status },
+        });
 
         return NextResponse.json({
           success: true,
@@ -52,7 +64,6 @@ export async function PATCH(request, { params }) {
     console.warn("PATCH /api/members/[id] fallback mode:", error.message);
   }
 
-  // Memory fallback
   if (Array.isArray(memoryStore.members)) {
     const idx = memoryStore.members.findIndex((m) => (m._id || m.id) === id);
     if (idx >= 0) {
@@ -73,9 +84,8 @@ export async function PATCH(request, { params }) {
   });
 }
 
-// DELETE /api/members/[id] - Delete registration (Super Admin Only)
 export async function DELETE(request, { params }) {
-  const auth = requireAdmin(request, ["super_admin"]);
+  const auth = await requireAdmin(request, ["super_admin"]);
   if (!auth.authorized) {
     return auth.response;
   }
@@ -95,7 +105,10 @@ export async function DELETE(request, { params }) {
         }
         if (deleted.paymentReceiptUrl) {
           deleteCloudinaryFile(deleted.paymentReceiptUrl, "raw").catch((err) =>
-            console.warn("[Member Auto-Cleanup] Receipt deletion note:", err.message)
+            console.warn(
+              "[Member Auto-Cleanup] Receipt deletion note:",
+              err.message
+            )
           );
         }
       }
@@ -105,8 +118,19 @@ export async function DELETE(request, { params }) {
   }
 
   if (Array.isArray(memoryStore.members)) {
-    memoryStore.members = memoryStore.members.filter((m) => (m._id || m.id) !== id);
+    memoryStore.members = memoryStore.members.filter(
+      (m) => (m._id || m.id) !== id
+    );
   }
+
+  await logSecurityEvent({
+    eventType: "MEMBER_DELETED",
+    severity: "HIGH",
+    actor: { email: auth.email, role: auth.role },
+    request,
+    outcome: "SUCCESS",
+    details: { memberId: id },
+  });
 
   return NextResponse.json({
     success: true,

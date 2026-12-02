@@ -13,9 +13,9 @@ function LaunchGateInner({ children }) {
   const isTestCountdown = searchParams?.get("test_countdown") === "true";
   const isBypassCountdown = searchParams?.get("bypass_countdown") === "true";
 
-  // Check if current route is exempted (admin, stage launch screen, or api)
+  // Check if current route is exempted (secret portal, stage launch screen, or api)
   const isExemptRoute =
-    pathname?.startsWith("/admin") ||
+    pathname?.startsWith("/portal/") ||
     pathname?.startsWith("/launch") ||
     pathname?.startsWith("/api");
 

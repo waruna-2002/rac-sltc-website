@@ -1,14 +1,11 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { 
-  createSessionToken, 
-  SESSION_COOKIE_NAME 
-} from "@/lib/serverAuth";
-import { 
-  getClientIp, 
-  checkServerRateLimit, 
-  resetServerRateLimit, 
-  rateLimitExceededResponse 
+import { createSessionToken, SESSION_COOKIE_NAME } from "@/lib/serverAuth";
+import {
+  getClientIp,
+  checkServerRateLimit,
+  resetServerRateLimit,
+  rateLimitExceededResponse,
 } from "@/lib/serverRateLimit";
 import {
   getAdminUser,
@@ -18,6 +15,7 @@ import {
   TRUSTED_DEVICE_COOKIE_NAME,
   DEFAULT_ADMIN_EMAIL,
 } from "@/lib/adminUserStore";
+import { logSecurityEvent } from "@/lib/socLogger";
 
 export async function POST(request) {
   try {
@@ -30,6 +28,13 @@ export async function POST(request) {
     });
 
     if (!rateCheck.allowed) {
+      await logSecurityEvent({
+        eventType: "AUTH_LOCKOUT",
+        severity: "HIGH",
+        request,
+        outcome: "DENIED",
+        details: { scope: "login_otp", retryAfter: rateCheck.resetInSeconds },
+      });
       return rateLimitExceededResponse(
         rateCheck.resetInSeconds,
         "Too many OTP verification attempts."
@@ -41,9 +46,9 @@ export async function POST(request) {
     const otp = (body.otp || "").toString().trim();
     const tempToken = (body.tempToken || "").trim();
 
-    if (!otp) {
+    if (!otp || !tempToken) {
       return NextResponse.json(
-        { success: false, error: "6-digit OTP code is required." },
+        { success: false, error: "6-digit OTP code and verification token are required." },
         { status: 400 }
       );
     }
@@ -51,17 +56,25 @@ export async function POST(request) {
     const admin = await getAdminUser(email);
     if (!admin) {
       return NextResponse.json(
-        { success: false, error: "Admin account not found." },
-        { status: 404 }
+        { success: false, error: "Verification failed." },
+        { status: 400 }
       );
     }
 
     const otpResult = await verifyOtp(email, otp, "login_2fa", tempToken);
 
     if (!otpResult.valid) {
+      await logSecurityEvent({
+        eventType: "AUTH_OTP_FAILED",
+        severity: "HIGH",
+        actor: { email, role: admin.role || "super_admin" },
+        request,
+        outcome: "FAILURE",
+        details: { reason: otpResult.error, remainingAttempts: otpResult.remainingAttempts },
+      });
       return NextResponse.json(
-        { 
-          success: false, 
+        {
+          success: false,
           error: otpResult.error || "Incorrect verification code.",
           remainingAttempts: otpResult.remainingAttempts,
         },
@@ -69,7 +82,6 @@ export async function POST(request) {
       );
     }
 
-    // OTP Verified! Register device as trusted
     const newDeviceId = crypto.randomUUID();
     await registerTrustedDevice(email, {
       deviceId: newDeviceId,
@@ -79,9 +91,22 @@ export async function POST(request) {
 
     resetServerRateLimit(`otp:${ip}`);
     resetServerRateLimit(`login:${ip}`);
+    resetServerRateLimit(`login-acct:${email}`);
 
-    const sessionToken = createSessionToken(admin.role || "super_admin");
+    const sessionToken = createSessionToken(admin.role || "super_admin", {
+      tokenVersion: admin.tokenVersion ?? 1,
+      email,
+    });
     const signedDevice = signDeviceToken(newDeviceId);
+
+    await logSecurityEvent({
+      eventType: "AUTH_LOGIN_SUCCESS",
+      severity: "HIGH", // Alert on new trusted device registration
+      actor: { email, role: admin.role || "super_admin" },
+      request,
+      outcome: "SUCCESS",
+      details: { method: "2fa_new_device", deviceId: newDeviceId },
+    });
 
     const response = NextResponse.json({
       success: true,
@@ -89,7 +114,6 @@ export async function POST(request) {
       message: "Device successfully authorized and trusted.",
     });
 
-    // 1. Set Session Cookie (7 days)
     response.cookies.set(SESSION_COOKIE_NAME, sessionToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
@@ -98,7 +122,6 @@ export async function POST(request) {
       maxAge: 7 * 24 * 60 * 60,
     });
 
-    // 2. Set Trusted Device Cookie (90 days)
     response.cookies.set(TRUSTED_DEVICE_COOKIE_NAME, signedDevice, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",

@@ -1,7 +1,15 @@
 import { NextResponse } from "next/server";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { v2 as cloudinary } from "cloudinary";
+import {
+  getClientIp,
+  checkServerRateLimit,
+  rateLimitExceededResponse,
+} from "@/lib/serverRateLimit";
+import { validateUploadedFile } from "@/lib/fileValidation";
+import { logSecurityEvent } from "@/lib/socLogger";
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -11,11 +19,35 @@ cloudinary.config({
 
 export const dynamic = "force-dynamic";
 
+const MAX_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB max limit
+
 export async function POST(req) {
   try {
+    const ip = getClientIp(req);
+    const rateCheck = checkServerRateLimit(`upload-project-doc:${ip}`, {
+      limit: 10,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!rateCheck.allowed) {
+      await logSecurityEvent({
+        eventType: "UPLOAD_REJECTED",
+        severity: "MEDIUM",
+        request: req,
+        outcome: "DENIED",
+        details: { reason: "rate_limit", endpoint: "/api/upload/project-doc" },
+      });
+      return rateLimitExceededResponse(
+        rateCheck.resetInSeconds,
+        "Too many PDF upload attempts. Please wait a few minutes."
+      );
+    }
+
     const formData = await req.formData();
     const file = formData.get("file");
-    const docType = formData.get("docType") || "project_doc"; // "proposal" | "report"
+    const rawDocType = String(formData.get("docType") || "project_doc");
+    const docType = ["proposal", "report", "project_doc"].includes(rawDocType)
+      ? rawDocType
+      : "project_doc";
 
     if (!file || typeof file === "string") {
       return NextResponse.json(
@@ -24,11 +56,9 @@ export async function POST(req) {
       );
     }
 
-    // 25 MB max limit check
-    const MAX_SIZE = 25 * 1024 * 1024;
-    if (file.size > MAX_SIZE) {
+    if (file.size > MAX_SIZE_BYTES) {
       return NextResponse.json(
-        { success: false, error: "PDF file exceeds the maximum limit of 25 MB." },
+        { success: false, error: "PDF file exceeds the maximum limit of 15 MB." },
         { status: 400 }
       );
     }
@@ -49,7 +79,21 @@ export async function POST(req) {
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
-    // 1. Primary Storage: Cloudinary CDN (raw resource type for PDF)
+    const magicCheck = validateUploadedFile(buffer, originalName, [".pdf"]);
+    if (!magicCheck.valid) {
+      await logSecurityEvent({
+        eventType: "UPLOAD_REJECTED",
+        severity: "HIGH",
+        request: req,
+        outcome: "DENIED",
+        details: { reason: magicCheck.error, fileName: originalName },
+      });
+      return NextResponse.json(
+        { success: false, error: magicCheck.error },
+        { status: 400 }
+      );
+    }
+
     if (
       process.env.CLOUDINARY_CLOUD_NAME &&
       process.env.CLOUDINARY_CLOUD_NAME !== "your_cloudinary_cloud_name" &&
@@ -85,14 +129,17 @@ export async function POST(req) {
           provider: "cloudinary",
         });
       } catch (cloudErr) {
-        console.warn("Cloudinary project doc upload failed, falling back to local disk:", cloudErr.message);
+        console.warn("Cloudinary project doc upload failed:", cloudErr.message);
       }
     }
 
-    // 2. Fallback Storage: Local Disk
-    const uploadsDir = path.join(process.cwd(), "public", "uploads", "project_docs");
-    if (!fs.existsSync(uploadsDir)) {
-      fs.mkdirSync(uploadsDir, { recursive: true });
+    const privateBase =
+      process.env.VERCEL === "1"
+        ? path.join(os.tmpdir(), "rac_private_uploads")
+        : path.join(process.cwd(), ".private_uploads");
+
+    if (!fs.existsSync(privateBase)) {
+      fs.mkdirSync(privateBase, { recursive: true });
     }
 
     const sanitizedBase = path
@@ -100,22 +147,22 @@ export async function POST(req) {
       .replace(/[^a-zA-Z0-9-_]/g, "_")
       .slice(0, 40);
     const fileName = `${Date.now()}_${docType}_${sanitizedBase}.pdf`;
-    const filePath = path.join(uploadsDir, fileName);
+    const filePath = path.join(privateBase, fileName);
 
     await fs.promises.writeFile(filePath, buffer);
-    const publicUrl = `/uploads/project_docs/${fileName}`;
+    const protectedUrl = `/api/upload/private?file=${encodeURIComponent(fileName)}`;
 
     return NextResponse.json({
       success: true,
-      url: publicUrl,
+      url: protectedUrl,
       fileName: originalName,
       fileSize: file.size,
-      provider: "local",
+      provider: "private_fallback",
     });
   } catch (error) {
     console.error("Upload error in /api/upload/project-doc:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to upload project document." },
+      { success: false, error: "Failed to upload project document." },
       { status: 500 }
     );
   }

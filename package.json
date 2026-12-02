@@ -10,24 +10,26 @@
     "seed": "node --env-file=.env.local scripts/seedDatabase.js"
   },
   "dependencies": {
+    "bcryptjs": "^3.0.3",
     "canvas-confetti": "^1.9.4",
     "cloudinary": "^2.10.0",
     "clsx": "^2.1.1",
+    "exceljs": "^4.4.0",
     "framer-motion": "^13.1.0",
+    "jsonwebtoken": "^9.0.3",
     "lucide-react": "^1.31.0",
-    "mongoose": "^9.9.2",
-    "next": "16.3.1",
+    "mongoose": "^9.13.1",
+    "next": "^16.4.6",
     "nodemailer": "^10.4.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "tailwind-merge": "^3.6.0",
-    "web-push": "^4.0.0",
-    "xlsx": "^0.18.5"
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
     "eslint": "^9",
-    "eslint-config-next": "16.3.1",
+    "eslint-config-next": "^16.4.6",
     "tailwindcss": "^4"
   }
 }

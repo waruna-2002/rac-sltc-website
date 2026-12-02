@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import { getStoredSiteContent } from "@/lib/siteStore";
 
 /**
@@ -12,6 +13,9 @@ import { getStoredSiteContent } from "@/lib/siteStore";
  * - Completely non-intrusive (pointer-events: none)
  */
 export default function SnowEffect() {
+  const pathname = usePathname();
+  const isExcludedRoute =
+    pathname?.startsWith("/christmasgame") || pathname?.startsWith("/launch");
   const canvasRef = useRef(null);
   const [enabled, setEnabled] = useState(false);
 
@@ -44,7 +48,7 @@ export default function SnowEffect() {
   }, []);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || isExcludedRoute) return;
 
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -204,9 +208,9 @@ export default function SnowEffect() {
         cancelAnimationFrame(animationFrameId);
       }
     };
-  }, [enabled]);
+  }, [enabled, isExcludedRoute]);
 
-  if (!enabled) return null;
+  if (!enabled || isExcludedRoute) return null;
 
   return (
     <div

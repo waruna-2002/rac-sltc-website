@@ -2,17 +2,17 @@ import { NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
 import MemberRegistration from "@/models/MemberRegistration";
 import { requireAdmin } from "@/lib/serverAuth";
-import { 
-  getClientIp, 
-  checkServerRateLimit, 
-  rateLimitExceededResponse 
+import {
+  getClientIp,
+  checkServerRateLimit,
+  rateLimitExceededResponse,
 } from "@/lib/serverRateLimit";
-import { sanitizeInput } from "@/lib/security";
+import { sanitizeInput, sanitizeUrl } from "@/lib/security";
 import { memoryStore } from "@/lib/memoryStore";
+import { logSecurityEvent } from "@/lib/socLogger";
 
-// GET /api/members - List membership applications (Strictly Super Admin Only)
 export async function GET(request) {
-  const auth = requireAdmin(request, ["super_admin"]);
+  const auth = await requireAdmin(request, ["super_admin"]);
   if (!auth.authorized) {
     return auth.response;
   }
@@ -20,7 +20,19 @@ export async function GET(request) {
   try {
     await dbConnect();
     const members = await MemberRegistration.find({}).sort({ createdAt: -1 });
-    return NextResponse.json({ success: true, count: members.length, data: members });
+    await logSecurityEvent({
+      eventType: "ADMIN_PII_VIEW",
+      severity: "INFO",
+      actor: { email: auth.email, role: auth.role },
+      request,
+      outcome: "SUCCESS",
+      details: { count: members.length },
+    });
+    return NextResponse.json({
+      success: true,
+      count: members.length,
+      data: members,
+    });
   } catch (error) {
     console.warn("GET /api/members fallback mode:", error.message);
     const localMembers = memoryStore.members || [];
@@ -33,9 +45,7 @@ export async function GET(request) {
   }
 }
 
-// POST /api/members - Submit new member application (Public submission with IP Rate Limiting)
 export async function POST(request) {
-  // IP Rate limiting: Max 10 registration attempts per 10 minutes per IP
   const ip = getClientIp(request);
   const rateCheck = checkServerRateLimit(`member_reg:${ip}`, {
     limit: 10,
@@ -72,7 +82,6 @@ export async function POST(request) {
       agreedToTerms,
     } = body;
 
-    // Validate essential required fields
     if (
       !fullName ||
       !email ||
@@ -99,7 +108,8 @@ export async function POST(request) {
       return NextResponse.json(
         {
           success: false,
-          error: "You must confirm your commitment and agree to the membership terms.",
+          error:
+            "You must confirm your commitment and agree to the membership terms.",
         },
         { status: 400 }
       );
@@ -107,7 +117,7 @@ export async function POST(request) {
 
     const applicationDoc = {
       fullName: sanitizeInput(fullName.trim()),
-      email: email.trim().toLowerCase(),
+      email: sanitizeInput(email.trim().toLowerCase()),
       gender: gender === "Female" ? "Female" : "Male",
       address: sanitizeInput(address.trim()),
       studentId: sanitizeInput(studentId.trim()),
@@ -121,10 +131,14 @@ export async function POST(request) {
       avenues: [sanitizeInput(avenue.trim())],
       otherClub: otherClub ? sanitizeInput(otherClub.trim()) : "",
       reason: "",
-      photoUrl: photoUrl || "",
+      photoUrl: photoUrl ? sanitizeUrl(String(photoUrl)) : "",
       photoFileName: photoFileName ? sanitizeInput(photoFileName) : "photo.jpg",
-      paymentReceiptUrl: paymentReceiptUrl || "",
-      paymentReceiptFileName: paymentReceiptFileName ? sanitizeInput(paymentReceiptFileName) : "receipt.pdf",
+      paymentReceiptUrl: paymentReceiptUrl
+        ? sanitizeUrl(String(paymentReceiptUrl))
+        : "",
+      paymentReceiptFileName: paymentReceiptFileName
+        ? sanitizeInput(paymentReceiptFileName)
+        : "receipt.pdf",
       agreedToTerms: Boolean(agreedToTerms),
       status: "pending",
       createdAt: new Date().toISOString(),
@@ -134,22 +148,27 @@ export async function POST(request) {
       await dbConnect();
       const newRegistration = await MemberRegistration.create(applicationDoc);
 
-      // Keep in-memory cache synchronized as well
       if (!Array.isArray(memoryStore.members)) {
         memoryStore.members = [];
       }
-      memoryStore.members.unshift(newRegistration.toObject ? newRegistration.toObject() : newRegistration);
+      memoryStore.members.unshift(
+        newRegistration.toObject ? newRegistration.toObject() : newRegistration
+      );
 
       return NextResponse.json(
         {
           success: true,
-          message: "Application submitted successfully! Our membership team will contact you shortly.",
+          message:
+            "Application submitted successfully! Our membership team will contact you shortly.",
           data: newRegistration,
         },
         { status: 201 }
       );
     } catch (dbErr) {
-      console.warn("Database unavailable, storing in memory fallback store:", dbErr.message);
+      console.warn(
+        "Database unavailable, storing in memory fallback store:",
+        dbErr.message
+      );
       const fallbackItem = {
         _id: `mem_${Date.now()}`,
         id: `mem_${Date.now()}`,
@@ -163,7 +182,8 @@ export async function POST(request) {
       return NextResponse.json(
         {
           success: true,
-          message: "Application submitted successfully! Our membership team will contact you shortly.",
+          message:
+            "Application submitted successfully! Our membership team will contact you shortly.",
           data: fallbackItem,
           fallback: true,
         },
@@ -173,7 +193,10 @@ export async function POST(request) {
   } catch (error) {
     console.error("POST /api/members error:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to submit membership application" },
+      {
+        success: false,
+        error: error.message || "Failed to submit membership application",
+      },
       { status: 500 }
     );
   }

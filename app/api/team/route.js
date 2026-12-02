@@ -4,8 +4,8 @@ import TeamMember from "@/models/TeamMember";
 import { requireAdmin } from "@/lib/serverAuth";
 import { sanitizeInput, sanitizeUrl } from "@/lib/security";
 import { sortTeamByRoleTier } from "@/lib/teamRoles";
+import { logSecurityEvent } from "@/lib/socLogger";
 
-// GET /api/team - Fetch all team members (Public)
 export async function GET() {
   try {
     await dbConnect();
@@ -25,9 +25,8 @@ export async function GET() {
   }
 }
 
-// POST /api/team - Add new team member (Admin Only)
 export async function POST(request) {
-  const auth = requireAdmin(request, ["super_admin", "project_editor"]);
+  const auth = await requireAdmin(request, ["super_admin", "project_editor"]);
   if (!auth.authorized) {
     return auth.response;
   }
@@ -75,22 +74,38 @@ export async function POST(request) {
 
     const avenuesArr = Array.isArray(avenues)
       ? avenues.map(sanitizeInput)
-      : (avenue ? [sanitizeInput(avenue)] : []);
+      : avenue
+      ? [sanitizeInput(avenue)]
+      : [];
 
     const newMember = await TeamMember.create({
       name: sanitizeInput(name.trim()),
       role: sanitizeInput(role ? role.trim() : "Director"),
-      category: category === "Executive Committee" ? "Executive Committee" : "Board of Directors",
+      category:
+        category === "Executive Committee"
+          ? "Executive Committee"
+          : "Board of Directors",
       avenues: avenuesArr,
       avenue: sanitizeInput(avenue || avenuesArr.join(", ")),
       faculty: sanitizeInput(faculty || ""),
       image: image ? sanitizeUrl(image) : "",
       bio: sanitizeInput(bio || ""),
       email: sanitizeInput(email || ""),
-      achievements: Array.isArray(achievements) ? achievements.map(sanitizeInput) : [],
+      achievements: Array.isArray(achievements)
+        ? achievements.map(sanitizeInput)
+        : [],
       linkedin: isValidLinkedin ? sanitizeUrl(rawLinkedin) : "",
       instagram: isValidInstagram ? sanitizeUrl(rawInstagram) : "",
       order: typeof order === "number" ? order : 0,
+    });
+
+    await logSecurityEvent({
+      eventType: "TEAM_MODIFIED",
+      severity: "INFO",
+      actor: { email: auth.email, role: auth.role },
+      request,
+      outcome: "SUCCESS",
+      details: { action: "create", memberName: newMember.name },
     });
 
     return NextResponse.json(

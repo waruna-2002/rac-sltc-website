@@ -1,7 +1,20 @@
 import { NextResponse } from "next/server";
-import { SESSION_COOKIE_NAME } from "@/lib/serverAuth";
+import { SESSION_COOKIE_NAME, getSession } from "@/lib/serverAuth";
+import { logSecurityEvent } from "@/lib/socLogger";
 
-export async function POST() {
+export async function POST(request) {
+  const session = await getSession(request).catch(() => ({ authenticated: false }));
+
+  if (session.authenticated) {
+    await logSecurityEvent({
+      eventType: "AUTH_LOGOUT",
+      severity: "INFO",
+      actor: { email: session.email, role: session.role },
+      request,
+      outcome: "SUCCESS",
+    });
+  }
+
   const response = NextResponse.json({
     success: true,
     message: "Logged out successfully",

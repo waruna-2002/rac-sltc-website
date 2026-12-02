@@ -57,6 +57,32 @@ const nextConfig = {
           },
         ],
       },
+      {
+        source: '/christmasgame-embed/:path*',
+        headers: [
+          {
+            key: 'X-Frame-Options',
+            value: 'SAMEORIGIN',
+          },
+          {
+            key: 'Content-Security-Policy',
+            value: [
+              "default-src 'self';",
+              "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' 'unsafe-inline' blob:;",
+              "style-src 'self' 'unsafe-inline';",
+              "img-src 'self' data: blob:;",
+              "font-src 'self' data:;",
+              process.env.NODE_ENV === "production"
+                ? "connect-src 'self' https: wss:;"
+                : "connect-src 'self' https: http://localhost:* http://127.0.0.1:* wss:;",
+              "media-src 'self' data: blob:;",
+              "worker-src 'self' blob:;",
+              "frame-ancestors 'self';",
+              "base-uri 'self';",
+            ].join(' '),
+          },
+        ],
+      },
     ];
   },
 };

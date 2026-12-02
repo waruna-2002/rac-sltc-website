@@ -1,13 +1,10 @@
 import { NextResponse } from "next/server";
-import { 
-  createSessionToken, 
-  SESSION_COOKIE_NAME 
-} from "@/lib/serverAuth";
-import { 
-  getClientIp, 
-  checkServerRateLimit, 
-  resetServerRateLimit, 
-  rateLimitExceededResponse 
+import { createSessionToken, SESSION_COOKIE_NAME } from "@/lib/serverAuth";
+import {
+  getClientIp,
+  checkServerRateLimit,
+  resetServerRateLimit,
+  rateLimitExceededResponse,
 } from "@/lib/serverRateLimit";
 import {
   getAdminUser,
@@ -21,6 +18,7 @@ import {
   DEFAULT_ADMIN_EMAIL,
 } from "@/lib/adminUserStore";
 import { sendOtpEmail } from "@/lib/emailService";
+import { logSecurityEvent } from "@/lib/socLogger";
 
 export async function POST(request) {
   try {
@@ -29,10 +27,17 @@ export async function POST(request) {
 
     const rateCheck = checkServerRateLimit(`login:${ip}`, {
       limit: 5,
-      windowMs: 15 * 60 * 1000, // 5 attempts per 15 mins
+      windowMs: 15 * 60 * 1000,
     });
 
     if (!rateCheck.allowed) {
+      await logSecurityEvent({
+        eventType: "AUTH_LOCKOUT",
+        severity: "HIGH",
+        request,
+        outcome: "DENIED",
+        details: { scope: "login_ip", retryAfter: rateCheck.resetInSeconds },
+      });
       return rateLimitExceededResponse(
         rateCheck.resetInSeconds,
         "Too many failed login attempts from this network."
@@ -50,12 +55,40 @@ export async function POST(request) {
       );
     }
 
+    // Secondary account-level rate limit (prevents distributed/proxy brute-force)
+    const acctRate = checkServerRateLimit(`login-acct:${email}`, {
+      limit: 10,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!acctRate.allowed) {
+      await logSecurityEvent({
+        eventType: "AUTH_LOCKOUT",
+        severity: "CRITICAL",
+        actor: { email, role: "unknown" },
+        request,
+        outcome: "DENIED",
+        details: { scope: "login_account", retryAfter: acctRate.resetInSeconds },
+      });
+      return rateLimitExceededResponse(
+        acctRate.resetInSeconds,
+        "Account temporarily locked due to repeated failed attempts."
+      );
+    }
+
     const admin = await getAdminUser(email);
 
     if (!admin) {
+      await logSecurityEvent({
+        eventType: "AUTH_LOGIN_FAILED",
+        severity: "MEDIUM",
+        actor: { email, role: "unknown" },
+        request,
+        outcome: "FAILURE",
+        details: { reason: "unknown_admin_email", remaining: rateCheck.remaining },
+      });
       return NextResponse.json(
-        { 
-          success: false, 
+        {
+          success: false,
           error: `Invalid email or password. (${rateCheck.remaining} attempts remaining)`,
           remainingAttempts: rateCheck.remaining,
         },
@@ -66,9 +99,17 @@ export async function POST(request) {
     const isMatch = verifyPassword(password, admin.passwordHash, admin.passwordSalt);
 
     if (!isMatch) {
+      await logSecurityEvent({
+        eventType: "AUTH_LOGIN_FAILED",
+        severity: rateCheck.remaining <= 1 ? "HIGH" : "MEDIUM",
+        actor: { email, role: admin.role || "super_admin" },
+        request,
+        outcome: "FAILURE",
+        details: { reason: "incorrect_password", remaining: rateCheck.remaining },
+      });
       return NextResponse.json(
-        { 
-          success: false, 
+        {
+          success: false,
           error: `Incorrect password! (${rateCheck.remaining} attempts remaining before temporary lockout)`,
           remainingAttempts: rateCheck.remaining,
         },
@@ -76,42 +117,50 @@ export async function POST(request) {
       );
     }
 
-    // Password is valid! Check trusted device status & 3-day inactivity rule
+    // Trusted device verification strictly via HttpOnly cookie
     const deviceCookie = request.cookies.get(TRUSTED_DEVICE_COOKIE_NAME)?.value;
-    const rawDeviceToken = deviceCookie || body.deviceToken;
-    const clientDeviceId = verifyDeviceToken(rawDeviceToken);
+    const clientDeviceId = verifyDeviceToken(deviceCookie);
     const trustCheck = checkDeviceTrustStatus(admin, clientDeviceId);
 
     if (trustCheck.trusted) {
-      // TRUSTED & ACTIVE within 3 days: Direct Login!
       resetServerRateLimit(`login:${ip}`);
+      resetServerRateLimit(`login-acct:${email}`);
       await registerTrustedDevice(email, {
         deviceId: clientDeviceId,
         userAgent,
         ip,
       });
 
-      const token = createSessionToken(admin.role || "super_admin");
+      const token = createSessionToken(admin.role || "super_admin", {
+        tokenVersion: admin.tokenVersion ?? 1,
+        email,
+      });
       const signedDevice = signDeviceToken(clientDeviceId);
+
+      await logSecurityEvent({
+        eventType: "AUTH_LOGIN_SUCCESS",
+        severity: "INFO",
+        actor: { email, role: admin.role || "super_admin" },
+        request,
+        outcome: "SUCCESS",
+        details: { method: "trusted_device" },
+      });
 
       const response = NextResponse.json({
         success: true,
         directLogin: true,
         role: admin.role || "super_admin",
-        deviceToken: signedDevice,
         message: "Welcome back! Device authenticated.",
       });
 
-      // Set Session Cookie
       response.cookies.set(SESSION_COOKIE_NAME, token, {
         httpOnly: true,
         secure: process.env.NODE_ENV === "production",
         sameSite: "lax",
         path: "/",
-        maxAge: 7 * 24 * 60 * 60, // 7 days
+        maxAge: 7 * 24 * 60 * 60,
       });
 
-      // Refresh Trusted Device Cookie (90 days)
       response.cookies.set(TRUSTED_DEVICE_COOKIE_NAME, signedDevice, {
         httpOnly: true,
         secure: process.env.NODE_ENV === "production",
@@ -123,7 +172,7 @@ export async function POST(request) {
       return response;
     }
 
-    // DEVICE IS UNTRUSTED OR 3-DAY INACTIVITY EXPIRED: REQUIRE 2FA OTP
+    // Untrusted device or expired 3-day inactivity: require 2FA OTP
     const otpData = await createOtp(email, "login_2fa");
     if (!otpData) {
       return NextResponse.json(
@@ -132,11 +181,19 @@ export async function POST(request) {
       );
     }
 
-    // Send OTP via email
     await sendOtpEmail({
       to: email,
       otp: otpData.code,
       purpose: "login_2fa",
+    });
+
+    await logSecurityEvent({
+      eventType: "AUTH_OTP_SENT",
+      severity: "MEDIUM",
+      actor: { email, role: admin.role || "super_admin" },
+      request,
+      outcome: "SUCCESS",
+      details: { reason: trustCheck.reason },
     });
 
     const isInactive = trustCheck.reason === "inactivity_3_days";

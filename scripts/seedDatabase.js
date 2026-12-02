@@ -36,8 +36,13 @@ async function seedDatabase() {
 
     // 1. Seed Admin User
     const adminEmail = (process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL || "rotaractsltc@gmail.com").toLowerCase().trim();
-    const adminPasscode = process.env.ADMIN_PASSCODE || "admin123";
+    const adminPasscode = process.env.ADMIN_PASSCODE;
+    if (!adminPasscode) {
+      console.error("[Error] ADMIN_PASSCODE is not defined in .env.local!");
+      process.exit(1);
+    }
     const existingAdmin = await AdminUser.findOne({ email: adminEmail });
+    const shouldRotate = process.argv.includes("--rotate-admin");
 
     if (!existingAdmin) {
       const { hash, salt } = hashPassword(adminPasscode);
@@ -46,9 +51,19 @@ async function seedDatabase() {
         role: "super_admin",
         passwordHash: hash,
         passwordSalt: salt,
+        tokenVersion: 1,
         trustedDevices: [],
       });
       console.log(`[Admin] Master Admin created: ${adminEmail}`);
+    } else if (shouldRotate) {
+      const { hash, salt } = hashPassword(adminPasscode);
+      existingAdmin.passwordHash = hash;
+      existingAdmin.passwordSalt = salt;
+      existingAdmin.tokenVersion = (existingAdmin.tokenVersion || 1) + 1;
+      existingAdmin.passwordChangedAt = new Date();
+      existingAdmin.trustedDevices = [];
+      await existingAdmin.save();
+      console.log(`[Admin] Master Admin password rotated & sessions revoked: ${adminEmail}`);
     } else {
       console.log(`[Admin] Master Admin already exists: ${adminEmail}`);
     }

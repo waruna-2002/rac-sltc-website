@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { getLaunchControl, updateLaunchSettings } from "@/lib/launchStore";
 import { requireAdmin } from "@/lib/serverAuth";
+import { logSecurityEvent } from "@/lib/socLogger";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request) {
-  const auth = requireAdmin(request);
+  const auth = await requireAdmin(request);
   if (!auth.authorized) {
     return auth.response;
   }
@@ -18,7 +19,7 @@ export async function GET(request) {
 }
 
 export async function POST(request) {
-  const auth = requireAdmin(request);
+  const auth = await requireAdmin(request);
   if (!auth.authorized) {
     return auth.response;
   }
@@ -33,6 +34,15 @@ export async function POST(request) {
       targetDate,
       zeroMessage,
       resetLaunch,
+    });
+
+    await logSecurityEvent({
+      eventType: "LAUNCH_CONFIG_UPDATED",
+      severity: "MEDIUM",
+      actor: { email: auth.email, role: auth.role },
+      request,
+      outcome: "SUCCESS",
+      details: { mode, isLaunched, resetLaunch: Boolean(resetLaunch) },
     });
 
     return NextResponse.json({

@@ -2,16 +2,15 @@ import { NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
 import ContactMessage from "@/models/ContactMessage";
 import { requireAdmin } from "@/lib/serverAuth";
-import { 
-  getClientIp, 
-  checkServerRateLimit, 
-  rateLimitExceededResponse 
+import {
+  getClientIp,
+  checkServerRateLimit,
+  rateLimitExceededResponse,
 } from "@/lib/serverRateLimit";
 import { sanitizeInput } from "@/lib/security";
 
-// GET /api/contact - List contact messages (Strictly Super Admin Only)
 export async function GET(request) {
-  const auth = requireAdmin(request, ["super_admin"]);
+  const auth = await requireAdmin(request, ["super_admin"]);
   if (!auth.authorized) {
     return auth.response;
   }
@@ -19,7 +18,11 @@ export async function GET(request) {
   try {
     await dbConnect();
     const messages = await ContactMessage.find({}).sort({ createdAt: -1 });
-    return NextResponse.json({ success: true, count: messages.length, data: messages });
+    return NextResponse.json({
+      success: true,
+      count: messages.length,
+      data: messages,
+    });
   } catch (error) {
     return NextResponse.json(
       { success: false, error: error.message || "Failed to fetch messages" },
@@ -28,9 +31,7 @@ export async function GET(request) {
   }
 }
 
-// POST /api/contact - Submit new message (Public inquiry with IP Rate Limiting)
 export async function POST(request) {
-  // IP Rate limiting: Max 5 inquiries per 10 minutes per IP
   const ip = getClientIp(request);
   const rateCheck = checkServerRateLimit(`contact:${ip}`, {
     limit: 5,
@@ -59,7 +60,7 @@ export async function POST(request) {
 
     const newMessage = await ContactMessage.create({
       name: sanitizeInput(name.trim()),
-      email: email.trim().toLowerCase(),
+      email: sanitizeInput(email.trim().toLowerCase()),
       subject: sanitizeInput(subject.trim()),
       message: sanitizeInput(message.trim()),
     });

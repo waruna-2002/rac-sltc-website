@@ -19,6 +19,7 @@ export default function AdminToolbar() {
     isAdmin, 
     isSuperAdmin, 
     isProjectEditor, 
+    portalPath,
     logoutAdmin, 
     editMode, 
     toggleEditMode,
@@ -81,13 +82,15 @@ export default function AdminToolbar() {
           </button>
         )}
 
-        <Link
-          href="/admin?tab=overview"
-          className="px-3 py-1 rounded-lg bg-black/30 hover:bg-black/50 text-white font-bold flex items-center gap-1.5 transition-colors border border-white/20"
-        >
-          <LayoutDashboard size={13} />
-          <span>Dashboard</span>
-        </Link>
+        {portalPath && (
+          <Link
+            href={`${portalPath}?tab=overview`}
+            className="px-3 py-1 rounded-lg bg-black/30 hover:bg-black/50 text-white font-bold flex items-center gap-1.5 transition-colors border border-white/20"
+          >
+            <LayoutDashboard size={13} />
+            <span>Dashboard</span>
+          </Link>
+        )}
 
         <Link
           href="/projects/submit"

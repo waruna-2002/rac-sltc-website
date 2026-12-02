@@ -11,7 +11,7 @@ export default function robots() {
       {
         userAgent: '*',
         allow: '/',
-        disallow: ['/admin/', '/api/'],
+        disallow: ['/api/', '/portal/'],
       },
     ],
     sitemap: `${baseUrl}/sitemap.xml`,

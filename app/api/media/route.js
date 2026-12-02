@@ -1,29 +1,40 @@
 import { NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
 import MediaPost from "@/models/MediaPost";
-import { requireAdmin } from "@/lib/serverAuth";
+import { getSession } from "@/lib/serverAuth";
 import { sanitizeInput, sanitizeUrl } from "@/lib/security";
 import { memoryStore } from "@/lib/memoryStore";
 import initialMediaItems from "@/data/media.json";
+import {
+  getClientIp,
+  checkServerRateLimit,
+  rateLimitExceededResponse,
+} from "@/lib/serverRateLimit";
 
-// Initialize in-memory fallback store if needed
 if (!Array.isArray(memoryStore.media) || memoryStore.media.length === 0) {
   memoryStore.media = [...initialMediaItems];
 }
 
-// GET /api/media - Fetch media items (Public gets approved only, Admin gets all)
+// GET /api/media - Public receives approved posts only (without authorEmail); Admin receives all
 export async function GET(request) {
   const { searchParams } = new URL(request.url);
   const statusParam = searchParams.get("status");
   const typeParam = searchParams.get("type");
 
+  const session = await getSession(request);
+  const isAdmin =
+    session?.authenticated &&
+    ["super_admin", "project_editor"].includes(session.role);
+
   try {
     await dbConnect();
     const query = {};
-    if (statusParam && statusParam !== "all") {
+    if (isAdmin && statusParam === "all") {
+      // Admin requested all statuses
+    } else if (isAdmin && statusParam) {
       query.status = statusParam;
-    } else if (!statusParam) {
-      query.status = "approved"; // Default to approved for public
+    } else {
+      query.status = "approved";
     }
 
     if (typeParam && typeParam !== "all") {
@@ -31,25 +42,45 @@ export async function GET(request) {
     }
 
     const items = await MediaPost.find(query).sort({ createdAt: -1 });
-    return NextResponse.json({ success: true, count: items.length, data: items });
+    const safeItems = items.map((doc) => {
+      const obj = doc.toObject ? doc.toObject() : { ...doc };
+      if (!isAdmin) delete obj.authorEmail;
+      return obj;
+    });
+
+    return NextResponse.json({
+      success: true,
+      count: safeItems.length,
+      data: safeItems,
+    });
   } catch (error) {
     console.warn("GET /api/media fallback mode:", error.message);
     let fallbackItems = memoryStore.media || initialMediaItems;
 
-    if (statusParam && statusParam !== "all") {
+    if (isAdmin && statusParam === "all") {
+      // keep all
+    } else if (isAdmin && statusParam) {
       fallbackItems = fallbackItems.filter((m) => m.status === statusParam);
-    } else if (!statusParam) {
-      fallbackItems = fallbackItems.filter((m) => m.status === "approved" || !m.status);
+    } else {
+      fallbackItems = fallbackItems.filter(
+        (m) => m.status === "approved" || !m.status
+      );
     }
 
     if (typeParam && typeParam !== "all") {
       fallbackItems = fallbackItems.filter((m) => m.type === typeParam);
     }
 
+    const safeFallback = fallbackItems.map((item) => {
+      const obj = { ...item };
+      if (!isAdmin) delete obj.authorEmail;
+      return obj;
+    });
+
     return NextResponse.json({
       success: true,
-      count: fallbackItems.length,
-      data: fallbackItems,
+      count: safeFallback.length,
+      data: safeFallback,
       fallback: true,
     });
   }
@@ -58,8 +89,24 @@ export async function GET(request) {
 // POST /api/media - Submit a new Blog or Article
 export async function POST(request) {
   try {
-    const auth = requireAdmin(request, ["super_admin", "project_editor"]);
-    const isUserAdmin = auth.authorized;
+    const session = await getSession(request);
+    const isUserAdmin =
+      session?.authenticated &&
+      ["super_admin", "project_editor"].includes(session.role);
+
+    if (!isUserAdmin) {
+      const ip = getClientIp(request);
+      const rateCheck = checkServerRateLimit(`media-submit:${ip}`, {
+        limit: 8,
+        windowMs: 15 * 60 * 1000,
+      });
+      if (!rateCheck.allowed) {
+        return rateLimitExceededResponse(
+          rateCheck.resetInSeconds,
+          "Too many media submissions. Please wait a moment."
+        );
+      }
+    }
 
     const body = await request.json();
     const {
@@ -86,13 +133,13 @@ export async function POST(request) {
       );
     }
 
-    const slug = title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/(^-|-$)+/g, "") || `media-${Date.now()}`;
+    const slug =
+      title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/(^-|-$)+/g, "") || `media-${Date.now()}`;
 
-    // Non-admins CANNOT publish directly; forced to pending
-    const verifiedStatus = isUserAdmin ? (status || "approved") : "pending";
+    const verifiedStatus = isUserAdmin ? status || "approved" : "pending";
 
     const mediaDoc = {
       title: sanitizeInput(title),
@@ -102,7 +149,10 @@ export async function POST(request) {
       authorRole: sanitizeInput(authorRole),
       authorEmail: authorEmail ? sanitizeInput(authorEmail) : "",
       avenue: sanitizeInput(avenue),
-      date: new Date().toLocaleDateString("en-US", { month: "short", year: "numeric" }),
+      date: new Date().toLocaleDateString("en-US", {
+        month: "short",
+        year: "numeric",
+      }),
       readTime: sanitizeInput(readTime),
       image: sanitizeUrl(image || "/images/projects/project1.jpg"),
       summary: sanitizeInput(summary),
@@ -124,9 +174,10 @@ export async function POST(request) {
       return NextResponse.json(
         {
           success: true,
-          message: verifiedStatus === "pending"
-            ? "Story submitted successfully! Our editorial board will review and approve it soon."
-            : "Publication created and published live successfully!",
+          message:
+            verifiedStatus === "pending"
+              ? "Story submitted successfully! Our editorial board will review and approve it soon."
+              : "Publication created and published live successfully!",
           data: created,
         },
         { status: 201 }
@@ -145,9 +196,10 @@ export async function POST(request) {
       return NextResponse.json(
         {
           success: true,
-          message: verifiedStatus === "pending"
-            ? "Story submitted successfully! Our editorial board will review and approve it soon."
-            : "Publication created and published live successfully!",
+          message:
+            verifiedStatus === "pending"
+              ? "Story submitted successfully! Our editorial board will review and approve it soon."
+              : "Publication created and published live successfully!",
           data: fallbackItem,
           fallback: true,
         },

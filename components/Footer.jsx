@@ -75,7 +75,13 @@ export default function Footer() {
     return () => window.removeEventListener("rotaract_site_content_updated", handleUpdate);
   }, []);
 
-  if (pathname?.startsWith("/launch") || pathname?.startsWith("/admin")) return null;
+  if (
+    pathname?.startsWith("/launch") ||
+    pathname?.startsWith("/portal/") ||
+    pathname?.startsWith("/christmasgame")
+  ) {
+    return null;
+  }
 
   const handleSubscribe = (e) => {
     e.preventDefault();

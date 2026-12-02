@@ -4,12 +4,16 @@ import Project from "@/models/Project";
 import mongoose from "mongoose";
 import { requireAdmin, getSession } from "@/lib/serverAuth";
 import { memoryStore } from "@/lib/memoryStore";
-import { deleteCloudinaryFile, deleteCloudinaryFiles } from "@/lib/cloudinaryCleanup";
+import {
+  deleteCloudinaryFile,
+  deleteCloudinaryFiles,
+} from "@/lib/cloudinaryCleanup";
+import { sanitizeInput, sanitizeUrl } from "@/lib/security";
+import { logSecurityEvent } from "@/lib/socLogger";
 
-// GET /api/projects/[id] - Public project details
 export async function GET(request, { params }) {
   const { id } = await params;
-  const session = getSession(request);
+  const session = await getSession(request);
   const isAdmin = session.authenticated;
 
   try {
@@ -43,7 +47,9 @@ export async function GET(request, { params }) {
     return NextResponse.json({ success: true, data: dataObj });
   } catch (error) {
     console.warn("GET /api/projects/[id] fallback mode:", error.message);
-    const item = memoryStore.projects.find((p) => p._id === id || p.id === id || p.slug === id);
+    const item = memoryStore.projects.find(
+      (p) => p._id === id || p.id === id || p.slug === id
+    );
     if (item) {
       const fallbackObj = { ...item };
       if (!isAdmin) {
@@ -54,7 +60,11 @@ export async function GET(request, { params }) {
         delete fallbackObj.reportPdfName;
         delete fallbackObj.reportDriveLink;
       }
-      return NextResponse.json({ success: true, data: fallbackObj, fallback: true });
+      return NextResponse.json({
+        success: true,
+        data: fallbackObj,
+        fallback: true,
+      });
     }
     return NextResponse.json(
       { success: false, error: "Project not found" },
@@ -63,21 +73,65 @@ export async function GET(request, { params }) {
   }
 }
 
-// PATCH /api/projects/[id] - Update project status or details (Super Admin & Project Editor)
 export async function PATCH(request, { params }) {
-  const auth = requireAdmin(request, ["super_admin", "project_editor"]);
+  const auth = await requireAdmin(request, ["super_admin", "project_editor"]);
   if (!auth.authorized) {
     return auth.response;
   }
 
   const { id } = await params;
-  const updates = await request.json().catch(() => ({}));
+  const body = await request.json().catch(() => ({}));
+  const updates = {};
 
-  if (Array.isArray(updates.images)) {
-    updates.images = updates.images.slice(0, 3);
+  const textFields = [
+    "title",
+    "avenue",
+    "date",
+    "impact",
+    "description",
+    "fullDescription",
+    "submittedBy",
+    "organizers",
+    "projectChair",
+    "projectSecretary",
+    "projectTreasurer",
+    "proposalPdfName",
+    "reportPdfName",
+    "status",
+  ];
+  for (const field of textFields) {
+    if (body[field] !== undefined) {
+      updates[field] = sanitizeInput(String(body[field]));
+    }
+  }
+
+  const urlFields = [
+    "image",
+    "driveLink",
+    "proposalDriveLink",
+    "reportDriveLink",
+    "proposalPdf",
+    "reportPdf",
+    "videoUrl",
+  ];
+  for (const field of urlFields) {
+    if (body[field] !== undefined) {
+      updates[field] = body[field] ? sanitizeUrl(String(body[field])) : "";
+    }
+  }
+
+  if (Array.isArray(body.images)) {
+    updates.images = body.images
+      .slice(0, 3)
+      .map((img) => sanitizeUrl(String(img)))
+      .filter(Boolean);
     if (!updates.image && updates.images.length > 0) {
       updates.image = updates.images[0];
     }
+  }
+
+  if (Array.isArray(body.highlights)) {
+    updates.highlights = body.highlights.map((h) => sanitizeInput(String(h)));
   }
 
   try {
@@ -87,30 +141,47 @@ export async function PATCH(request, { params }) {
       ? { _id: id }
       : { slug: id };
 
-    // Check existing project to auto-clean replaced assets from Cloudinary
     const existing = await Project.findOne(query);
     if (existing) {
       if (updates.image && existing.image && existing.image !== updates.image) {
         deleteCloudinaryFile(existing.image).catch((err) =>
-          console.warn("[Project Auto-Cleanup] Old image deletion note:", err.message)
+          console.warn(
+            "[Project Auto-Cleanup] Old image deletion note:",
+            err.message
+          )
         );
       }
-      if (updates.proposalPdf && existing.proposalPdf && existing.proposalPdf !== updates.proposalPdf) {
+      if (
+        updates.proposalPdf &&
+        existing.proposalPdf &&
+        existing.proposalPdf !== updates.proposalPdf
+      ) {
         deleteCloudinaryFile(existing.proposalPdf, "raw").catch((err) =>
-          console.warn("[Project Auto-Cleanup] Old proposal PDF deletion note:", err.message)
+          console.warn(
+            "[Project Auto-Cleanup] Old proposal PDF deletion note:",
+            err.message
+          )
         );
       }
-      if (updates.reportPdf && existing.reportPdf && existing.reportPdf !== updates.reportPdf) {
+      if (
+        updates.reportPdf &&
+        existing.reportPdf &&
+        existing.reportPdf !== updates.reportPdf
+      ) {
         deleteCloudinaryFile(existing.reportPdf, "raw").catch((err) =>
-          console.warn("[Project Auto-Cleanup] Old report PDF deletion note:", err.message)
+          console.warn(
+            "[Project Auto-Cleanup] Old report PDF deletion note:",
+            err.message
+          )
         );
       }
     }
 
-    const updated = await Project.findOneAndUpdate(query, updates, {
-      new: true,
-      runValidators: true,
-    });
+    const updated = await Project.findOneAndUpdate(
+      query,
+      { $set: updates },
+      { new: true, runValidators: true }
+    );
 
     if (!updated) {
       return NextResponse.json(
@@ -119,6 +190,15 @@ export async function PATCH(request, { params }) {
       );
     }
 
+    await logSecurityEvent({
+      eventType: "PROJECT_UPDATED",
+      severity: "INFO",
+      actor: { email: auth.email, role: auth.role },
+      request,
+      outcome: "SUCCESS",
+      details: { projectId: id, status: updates.status },
+    });
+
     return NextResponse.json({
       success: true,
       message: "Project updated successfully",
@@ -126,7 +206,9 @@ export async function PATCH(request, { params }) {
     });
   } catch (error) {
     console.warn("PATCH /api/projects/[id] fallback mode:", error.message);
-    const idx = memoryStore.projects.findIndex((p) => p._id === id || p.id === id || p.slug === id);
+    const idx = memoryStore.projects.findIndex(
+      (p) => p._id === id || p.id === id || p.slug === id
+    );
     if (idx >= 0) {
       memoryStore.projects[idx] = { ...memoryStore.projects[idx], ...updates };
       return NextResponse.json({
@@ -144,9 +226,8 @@ export async function PATCH(request, { params }) {
   }
 }
 
-// DELETE /api/projects/[id] - Delete project (Super Admin & Project Editor)
 export async function DELETE(request, { params }) {
-  const auth = requireAdmin(request, ["super_admin", "project_editor"]);
+  const auth = await requireAdmin(request, ["super_admin", "project_editor"]);
   if (!auth.authorized) {
     return auth.response;
   }
@@ -173,31 +254,50 @@ export async function DELETE(request, { params }) {
       );
     }
 
-    // Auto-clean all associated project images & PDFs from Cloudinary CDN
     const assetsToPurge = [
       deleted.image,
       ...(Array.isArray(deleted.images) ? deleted.images : []),
     ];
     deleteCloudinaryFiles(assetsToPurge).catch((err) =>
-      console.warn("[Project Auto-Cleanup] Project images deletion note:", err.message)
+      console.warn(
+        "[Project Auto-Cleanup] Project images deletion note:",
+        err.message
+      )
     );
     if (deleted.proposalPdf) {
       deleteCloudinaryFile(deleted.proposalPdf, "raw").catch((err) =>
-        console.warn("[Project Auto-Cleanup] Proposal PDF deletion note:", err.message)
+        console.warn(
+          "[Project Auto-Cleanup] Proposal PDF deletion note:",
+          err.message
+        )
       );
     }
     if (deleted.reportPdf) {
       deleteCloudinaryFile(deleted.reportPdf, "raw").catch((err) =>
-        console.warn("[Project Auto-Cleanup] Report PDF deletion note:", err.message)
+        console.warn(
+          "[Project Auto-Cleanup] Report PDF deletion note:",
+          err.message
+        )
       );
     }
 
-    // Keep memoryStore in sync
     if (memoryStore && Array.isArray(memoryStore.projects)) {
       memoryStore.projects = memoryStore.projects.filter(
-        (p) => String(p._id || p.id) !== String(id) && p.slug !== id && p.title !== id
+        (p) =>
+          String(p._id || p.id) !== String(id) &&
+          p.slug !== id &&
+          p.title !== id
       );
     }
+
+    await logSecurityEvent({
+      eventType: "PROJECT_DELETED",
+      severity: "MEDIUM",
+      actor: { email: auth.email, role: auth.role },
+      request,
+      outcome: "SUCCESS",
+      details: { projectId: id, title: deleted.title },
+    });
 
     return NextResponse.json({
       success: true,
@@ -207,7 +307,10 @@ export async function DELETE(request, { params }) {
     console.warn("DELETE /api/projects/[id] fallback mode:", error.message);
     if (memoryStore && Array.isArray(memoryStore.projects)) {
       memoryStore.projects = memoryStore.projects.filter(
-        (p) => String(p._id || p.id) !== String(id) && p.slug !== id && p.title !== id
+        (p) =>
+          String(p._id || p.id) !== String(id) &&
+          p.slug !== id &&
+          p.title !== id
       );
     }
     return NextResponse.json({

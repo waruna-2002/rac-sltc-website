@@ -495,7 +495,7 @@ export default function JoinUsPage() {
                 Add your photo ( Professional ) *
               </label>
               <p className="text-[11px] text-slate-400">
-                Upload 1 supported file: PDF, document, or image. Max 100 MB.
+                Upload 1 supported file: PDF, document, or image. Max 15 MB.
               </p>
 
               <div className="p-5 rounded-2xl bg-slate-900/60 border border-dashed border-slate-700 hover:border-[#e6007e] transition-all text-center">
@@ -534,7 +534,7 @@ export default function JoinUsPage() {
                         <Upload size={20} />
                       </div>
                       <p className="text-xs font-bold text-white">Click or drag file here to upload</p>
-                      <span className="text-[11px] text-slate-400">Supported: JPG, PNG, WEBP, PDF (Max 100 MB)</span>
+                      <span className="text-[11px] text-slate-400">Supported: JPG, PNG, WEBP, PDF (Max 15 MB)</span>
                     </>
                   )}
                 </label>
@@ -603,7 +603,7 @@ export default function JoinUsPage() {
                 Please upload a clear copy of your membership fee payment receipt (Rs. 2,000). *
               </label>
               <p className="text-[11px] text-slate-400">
-                Upload 1 supported file: PDF, document, or image. Max 100 MB.
+                Upload 1 supported file: PDF, document, or image. Max 15 MB.
               </p>
 
               <div className="p-5 rounded-2xl bg-slate-900/60 border border-dashed border-slate-700 hover:border-[#e6007e] transition-all text-center">
@@ -642,7 +642,7 @@ export default function JoinUsPage() {
                         <Upload size={20} />
                       </div>
                       <p className="text-xs font-bold text-white">Upload Bank Deposit Slip / Online Transfer Slip</p>
-                      <span className="text-[11px] text-slate-400">Supported: PDF, JPG, PNG, WEBP (Max 100 MB)</span>
+                      <span className="text-[11px] text-slate-400">Supported: PDF, JPG, PNG, WEBP (Max 15 MB)</span>
                     </>
                   )}
                 </label>

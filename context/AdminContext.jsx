@@ -11,6 +11,7 @@ const AdminContext = createContext();
 
 export function AdminProvider({ children }) {
   const [adminRole, setAdminRole] = useState(null); // null | "super_admin" | "project_editor"
+  const [portalPath, setPortalPath] = useState(null);
   const [isVerifying, setIsVerifying] = useState(true);
   const [isPanelUnlocked, setIsPanelUnlocked] = useState(false);
   const [editModalConfig, setEditModalConfig] = useState(null);
@@ -32,6 +33,7 @@ export function AdminProvider({ children }) {
         const data = await res.json();
         if (data.authenticated && data.role) {
           setAdminRole(data.role);
+          setPortalPath(data.portalPath || null);
           if (typeof window !== "undefined") {
             const tabUnlocked = sessionStorage.getItem("rotaract_admin_panel_unlocked") === "true";
             setIsPanelUnlocked(tabUnlocked);
@@ -48,6 +50,7 @@ export function AdminProvider({ children }) {
 
     // If server reports no valid cryptographic session, invalidate any forged local storage
     setAdminRole(null);
+    setPortalPath(null);
     setIsPanelUnlocked(false);
     if (typeof window !== "undefined") {
       sessionStorage.removeItem("rotaract_admin_panel_unlocked");
@@ -86,6 +89,7 @@ export function AdminProvider({ children }) {
       // Case 2: Trusted device direct login
       setAdminRole(authResult.role);
       setIsPanelUnlocked(true);
+      verifySession();
       if (typeof window !== "undefined") {
         sessionStorage.setItem("rotaract_admin_panel_unlocked", "true");
         localStorage.setItem("rotaract_sltc_admin_role", authResult.role);
@@ -109,6 +113,7 @@ export function AdminProvider({ children }) {
     if (result.success) {
       setAdminRole(result.role);
       setIsPanelUnlocked(true);
+      verifySession();
       if (typeof window !== "undefined") {
         sessionStorage.setItem("rotaract_admin_panel_unlocked", "true");
         localStorage.setItem("rotaract_sltc_admin_role", result.role);
@@ -130,6 +135,7 @@ export function AdminProvider({ children }) {
     }
 
     setAdminRole(null);
+    setPortalPath(null);
     setIsPanelUnlocked(false);
     if (typeof window !== "undefined") {
       sessionStorage.removeItem("rotaract_admin_panel_unlocked");
@@ -157,6 +163,7 @@ export function AdminProvider({ children }) {
         isSuperAdmin,
         isProjectEditor,
         adminRole,
+        portalPath,
         isVerifying,
         isPanelUnlocked,
         setIsPanelUnlocked,

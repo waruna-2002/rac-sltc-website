@@ -2,49 +2,53 @@ import { memoryStore } from "@/lib/memoryStore";
 import { NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
 import Project from "@/models/Project";
-import initialProjects from "@/data/projects.json";
 import { getSession } from "@/lib/serverAuth";
-import { 
-  getClientIp, 
-  checkServerRateLimit, 
-  rateLimitExceededResponse 
+import {
+  getClientIp,
+  checkServerRateLimit,
+  rateLimitExceededResponse,
 } from "@/lib/serverRateLimit";
 import { sanitizeInput, sanitizeUrl } from "@/lib/security";
 
-// GET /api/projects - Retrieve projects (with optional filters: status, avenue, search)
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// GET /api/projects - Retrieve projects
 export async function GET(request) {
+  const session = await getSession(request);
+  const isAdmin = session.authenticated;
+  const { searchParams } = new URL(request.url);
+  const status = searchParams.get("status");
+  const avenue = searchParams.get("avenue");
+  const rawSearch = searchParams.get("search");
+  const search = rawSearch ? rawSearch.trim().slice(0, 100) : "";
+
   try {
     await dbConnect();
 
-    const { searchParams } = new URL(request.url);
-    const status = searchParams.get("status");
-    const avenue = searchParams.get("avenue");
-    const search = searchParams.get("search");
-
     const query = {};
-    if (status === "all") {
+    if (isAdmin && status === "all") {
       // Admin requested all projects
-    } else if (status) {
+    } else if (isAdmin && status) {
       query.status = status;
     } else {
-      // Public site defaults to only approved projects
+      // Public visitors only see approved projects
       query.status = "approved";
     }
     if (avenue && avenue !== "All") {
       query.avenue = avenue;
     }
     if (search) {
+      const safeRegex = escapeRegex(search);
       query.$or = [
-        { title: { $regex: search, $options: "i" } },
-        { description: { $regex: search, $options: "i" } },
-        { avenue: { $regex: search, $options: "i" } },
+        { title: { $regex: safeRegex, $options: "i" } },
+        { description: { $regex: safeRegex, $options: "i" } },
+        { avenue: { $regex: safeRegex, $options: "i" } },
       ];
     }
 
     const projects = await Project.find(query).sort({ createdAt: -1 });
-
-    const session = getSession(request);
-    const isAdmin = session.authenticated;
 
     const sanitized = projects.map((p) => {
       const obj = p.toObject ? p.toObject() : { ...p };
@@ -66,30 +70,24 @@ export async function GET(request) {
     });
   } catch (error) {
     console.error("GET /api/projects error:", error);
-    // If DB is offline, filter initial static projects gracefully
     let filtered = memoryStore.projects || [];
-    const session = getSession(request);
-    const isAdmin = session.authenticated;
-    const { searchParams } = new URL(request.url);
-    const status = searchParams.get("status");
-    const avenue = searchParams.get("avenue");
-    const search = searchParams.get("search");
 
-    if (status === "all") {
+    if (isAdmin && status === "all") {
       // return all
-    } else if (status) {
+    } else if (isAdmin && status) {
       filtered = filtered.filter((p) => p.status === status);
     } else {
-      // Public site defaults to only approved projects
       filtered = filtered.filter((p) => (p.status || "approved") === "approved");
     }
     if (avenue && avenue !== "All") {
       filtered = filtered.filter((p) => p.avenue === avenue);
     }
     if (search) {
-      filtered = filtered.filter((p) => 
-        p.title.toLowerCase().includes(search.toLowerCase()) ||
-        p.description.toLowerCase().includes(search.toLowerCase())
+      const lowerSearch = search.toLowerCase();
+      filtered = filtered.filter(
+        (p) =>
+          p.title.toLowerCase().includes(lowerSearch) ||
+          p.description.toLowerCase().includes(lowerSearch)
       );
     }
 
@@ -115,12 +113,11 @@ export async function GET(request) {
   }
 }
 
-// POST /api/projects - Create/Submit a project (Hardened with Role Verification & Rate Limiting)
+// POST /api/projects - Create/Submit a project
 export async function POST(request) {
-  const session = getSession(request);
+  const session = await getSession(request);
   const isAdmin = session.authenticated;
 
-  // Rate limiting for public submissions: Max 5 submissions per 30 minutes
   if (!isAdmin) {
     const ip = getClientIp(request);
     const rateCheck = checkServerRateLimit(`project_sub:${ip}`, {
@@ -172,7 +169,10 @@ export async function POST(request) {
 
   if (!driveLink || !driveLink.trim()) {
     return NextResponse.json(
-      { success: false, error: "Google Drive link (Photos & Videos folder) is required." },
+      {
+        success: false,
+        error: "Google Drive link (Photos & Videos folder) is required.",
+      },
       { status: 400 }
     );
   }
@@ -188,9 +188,11 @@ export async function POST(request) {
   const galleryImages =
     images && images.length > 0
       ? images.slice(0, 3).map((img) => sanitizeUrl(String(img)))
-      : (primaryImage ? [primaryImage] : []);
+      : primaryImage
+      ? [primaryImage]
+      : [];
 
-  const verifiedStatus = isAdmin ? (status || "approved") : "pending";
+  const verifiedStatus = isAdmin ? status || "approved" : "pending";
 
   try {
     await dbConnect();
@@ -202,12 +204,18 @@ export async function POST(request) {
       impact: sanitizeInput(impact || "Community Impact"),
       description: sanitizeInput(description.trim()),
       fullDescription: sanitizeInput(fullDescription || description),
-      submittedBy: sanitizeInput(submittedBy || (isAdmin ? session.role : "Anonymous Rotaractor")),
-      image: primaryImage || (galleryImages[0] || ""),
+      submittedBy: sanitizeInput(
+        submittedBy || (isAdmin ? session.role : "Anonymous Rotaractor")
+      ),
+      image: primaryImage || galleryImages[0] || "",
       images: galleryImages,
       driveLink: sanitizeUrl(driveLink.trim()),
-      proposalDriveLink: proposalDriveLink ? sanitizeUrl(proposalDriveLink.trim()) : "",
-      reportDriveLink: reportDriveLink ? sanitizeUrl(reportDriveLink.trim()) : "",
+      proposalDriveLink: proposalDriveLink
+        ? sanitizeUrl(proposalDriveLink.trim())
+        : "",
+      reportDriveLink: reportDriveLink
+        ? sanitizeUrl(reportDriveLink.trim())
+        : "",
       proposalPdf: proposalPdf ? sanitizeUrl(proposalPdf) : "",
       proposalPdfName: sanitizeInput(proposalPdfName || ""),
       reportPdf: reportPdf ? sanitizeUrl(reportPdf) : "",
@@ -217,7 +225,10 @@ export async function POST(request) {
       projectTreasurer: sanitizeInput(projectTreasurer || ""),
       videoUrl: videoUrl ? sanitizeUrl(videoUrl) : "",
       status: verifiedStatus,
-      organizers: sanitizeInput(organizers || (projectChair ? `Chair: ${projectChair}` : "Rotaract SLTC Member")),
+      organizers: sanitizeInput(
+        organizers ||
+          (projectChair ? `Chair: ${projectChair}` : "Rotaract SLTC Member")
+      ),
       highlights:
         highlights && highlights.length > 0
           ? highlights.map((h) => sanitizeInput(String(h)))
@@ -247,13 +258,18 @@ export async function POST(request) {
       impact: sanitizeInput(impact || "Community Impact"),
       description: sanitizeInput(description.trim()),
       fullDescription: sanitizeInput(fullDescription || description),
-      submittedBy: sanitizeInput(submittedBy || (isAdmin ? session.role : "Anonymous Rotaractor")),
+      submittedBy: sanitizeInput(
+        submittedBy || (isAdmin ? session.role : "Anonymous Rotaractor")
+      ),
       image: primaryImage,
       images: galleryImages,
       videoUrl: videoUrl ? sanitizeUrl(videoUrl) : "",
       status: verifiedStatus,
       organizers: sanitizeInput(organizers || "Rotaract SLTC Member"),
-      highlights: highlights && highlights.length > 0 ? highlights : ["Community Initiative"],
+      highlights:
+        highlights && highlights.length > 0
+          ? highlights.map((h) => sanitizeInput(String(h)))
+          : ["Community Initiative"],
       createdAt: new Date().toISOString(),
     };
 

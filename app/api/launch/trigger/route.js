@@ -2,16 +2,22 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { executeLaunch } from "@/lib/launchStore";
 import { getSession } from "@/lib/serverAuth";
-import { 
-  getClientIp, 
-  checkServerRateLimit, 
-  rateLimitExceededResponse 
+import {
+  getClientIp,
+  checkServerRateLimit,
+  rateLimitExceededResponse,
 } from "@/lib/serverRateLimit";
+import { logSecurityEvent } from "@/lib/socLogger";
 
 export const dynamic = "force-dynamic";
 
 function safeKeyMatch(input, expected) {
-  if (!input || typeof input !== "string" || !expected || typeof expected !== "string") {
+  if (
+    !input ||
+    typeof input !== "string" ||
+    !expected ||
+    typeof expected !== "string"
+  ) {
     return false;
   }
   const inputBuf = Buffer.from(input.trim());
@@ -24,7 +30,6 @@ function safeKeyMatch(input, expected) {
 
 export async function POST(request) {
   try {
-    // Rate limit: Max 5 attempts per 10 minutes per IP to prevent automated brute-force
     const ip = getClientIp(request);
     const rateCheck = checkServerRateLimit(`launch_trigger:${ip}`, {
       limit: 5,
@@ -32,6 +37,13 @@ export async function POST(request) {
     });
 
     if (!rateCheck.allowed) {
+      await logSecurityEvent({
+        eventType: "AUTH_LOCKOUT",
+        severity: "HIGH",
+        request,
+        outcome: "DENIED",
+        details: { scope: "launch_trigger", retryAfter: rateCheck.resetInSeconds },
+      });
       return rateLimitExceededResponse(
         rateCheck.resetInSeconds,
         "Too many launch attempts from this network. Access temporarily throttled."
@@ -41,14 +53,22 @@ export async function POST(request) {
     const body = await request.json().catch(() => ({}));
     const { key, name } = body;
 
-    const expectedKey = process.env.LAUNCH_SECRET_KEY || "rsltc2026";
-    const session = getSession(request);
+    const expectedKey = process.env.LAUNCH_SECRET_KEY;
+    const session = await getSession(request);
 
-    // Allow if timing-safe key matches OR if user has a verified admin session
-    const isKeyValid = safeKeyMatch(key, expectedKey);
-    const isAdmin = session.authenticated && ["super_admin", "project_editor"].includes(session.role);
+    const isKeyValid = expectedKey ? safeKeyMatch(key, expectedKey) : false;
+    const isAdmin =
+      session.authenticated &&
+      ["super_admin", "project_editor"].includes(session.role);
 
     if (!isKeyValid && !isAdmin) {
+      await logSecurityEvent({
+        eventType: "LAUNCH_KEY_FAILED",
+        severity: "HIGH",
+        request,
+        outcome: "DENIED",
+        details: { keyConfigured: Boolean(expectedKey) },
+      });
       return NextResponse.json(
         {
           success: false,
@@ -58,8 +78,20 @@ export async function POST(request) {
       );
     }
 
-    const launcherName = name?.trim() || (isAdmin ? `Admin (${session.role})` : "Chief Guest");
+    const launcherName =
+      name?.trim() || (isAdmin ? `Admin (${session.role})` : "Chief Guest");
     const result = await executeLaunch({ launchedBy: launcherName });
+
+    await logSecurityEvent({
+      eventType: "LAUNCH_TRIGGERED",
+      severity: "CRITICAL",
+      actor: isAdmin
+        ? { email: session.email, role: session.role }
+        : { email: "vip_key", role: "chief_guest" },
+      request,
+      outcome: "SUCCESS",
+      details: { launchedBy: launcherName },
+    });
 
     return NextResponse.json({
       success: true,

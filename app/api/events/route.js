@@ -3,24 +3,27 @@ import dbConnect from "@/lib/mongodb";
 import Event from "@/models/Event";
 import { memoryStore } from "@/lib/memoryStore";
 import { getSession } from "@/lib/serverAuth";
-import { 
-  getClientIp, 
-  checkServerRateLimit, 
-  rateLimitExceededResponse 
+import {
+  getClientIp,
+  checkServerRateLimit,
+  rateLimitExceededResponse,
 } from "@/lib/serverRateLimit";
 import { sanitizeInput, sanitizeUrl } from "@/lib/security";
 
-const initialEvents = [];
-
 // GET /api/events - Retrieve upcoming club events (Public & Admin)
 export async function GET(request) {
+  const { searchParams } = new URL(request.url);
+  const avenue = searchParams.get("avenue");
+  const status = searchParams.get("status");
+  const approvalStatus = searchParams.get("approvalStatus");
+
+  const session = await getSession(request);
+  const isAdmin =
+    session?.authenticated &&
+    ["super_admin", "project_editor"].includes(session.role);
+
   try {
     await dbConnect();
-
-    const { searchParams } = new URL(request.url);
-    const avenue = searchParams.get("avenue");
-    const status = searchParams.get("status");
-    const approvalStatus = searchParams.get("approvalStatus");
 
     const query = {};
     if (status && status !== "all") {
@@ -30,11 +33,6 @@ export async function GET(request) {
       query.avenue = avenue;
     }
 
-    // Access check: only authenticated admins can inspect pending or rejected events
-    const session = getSession(request);
-    const isAdmin = session?.authenticated && ["super_admin", "project_editor"].includes(session.role);
-
-    // Public visitors can only access approved events
     if (isAdmin && approvalStatus === "all") {
       // no filter on approvalStatus for admins
     } else if (isAdmin && approvalStatus === "pending") {
@@ -58,11 +56,6 @@ export async function GET(request) {
     });
   } catch (error) {
     console.warn("GET /api/events DB fallback mode:", error.message);
-    const { searchParams } = new URL(request.url);
-    const avenue = searchParams.get("avenue");
-    const status = searchParams.get("status");
-    const approvalStatus = searchParams.get("approvalStatus");
-
     let list = memoryStore.events || [];
 
     if (status && status !== "all") {
@@ -89,13 +82,14 @@ export async function GET(request) {
   }
 }
 
-// POST /api/events - Create / Propose an Event (Viewer submissions -> Pending, Admin -> Approved)
+// POST /api/events - Create / Propose an Event
 export async function POST(request) {
   const ip = getClientIp(request);
   const session = await getSession(request);
-  const isAdmin = session?.authenticated && (session.role === "super_admin" || session.role === "project_editor");
+  const isAdmin =
+    session?.authenticated &&
+    (session.role === "super_admin" || session.role === "project_editor");
 
-  // Rate-limit public guest submissions
   if (!isAdmin) {
     const rateCheck = checkServerRateLimit(`event-submit:${ip}`, {
       limit: 10,
@@ -110,7 +104,17 @@ export async function POST(request) {
   }
 
   const body = await request.json().catch(() => ({}));
-  const { title, description, date, avenue, time, location, registrationLink, submittedBy, submitterEmail } = body;
+  const {
+    title,
+    description,
+    date,
+    avenue,
+    time,
+    location,
+    registrationLink,
+    submittedBy,
+    submitterEmail,
+  } = body;
 
   if (!title || !description || !date) {
     return NextResponse.json(
@@ -119,8 +123,7 @@ export async function POST(request) {
     );
   }
 
-  // Admin submissions are auto-approved; Viewer submissions require Admin Approval!
-  const approvalStatus = isAdmin ? (body.approvalStatus || "approved") : "pending";
+  const approvalStatus = isAdmin ? body.approvalStatus || "approved" : "pending";
 
   const eventData = {
     title: sanitizeInput(title.trim()),
@@ -136,9 +139,13 @@ export async function POST(request) {
     featured: body.featured ?? true,
     status: body.status || "upcoming",
     approvalStatus,
-    submittedBy: sanitizeInput(submittedBy || (isAdmin ? "Rotaract Executive Board" : "Guest / Club Member")),
+    submittedBy: sanitizeInput(
+      submittedBy || (isAdmin ? "Rotaract Executive Board" : "Guest / Club Member")
+    ),
     submitterEmail: sanitizeInput(submitterEmail || ""),
-    tags: Array.isArray(body.tags) ? body.tags.map(t => sanitizeInput(String(t))) : ["Rotaract SLTC"],
+    tags: Array.isArray(body.tags)
+      ? body.tags.map((t) => sanitizeInput(String(t)))
+      : ["Rotaract SLTC"],
   };
 
   try {

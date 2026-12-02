@@ -5,10 +5,10 @@ import TeamMember from "@/models/TeamMember";
 import { requireAdmin } from "@/lib/serverAuth";
 import { sanitizeInput, sanitizeUrl } from "@/lib/security";
 import { deleteCloudinaryFile } from "@/lib/cloudinaryCleanup";
+import { logSecurityEvent } from "@/lib/socLogger";
 
-// PATCH /api/team/[id] - Update team member (Admin Only)
 export async function PATCH(request, { params }) {
-  const auth = requireAdmin(request, ["super_admin", "project_editor"]);
+  const auth = await requireAdmin(request, ["super_admin", "project_editor"]);
   if (!auth.authorized) {
     return auth.response;
   }
@@ -25,7 +25,25 @@ export async function PATCH(request, { params }) {
     const body = await request.json();
     const updateData = {};
 
+    const allowedKeys = new Set([
+      "name",
+      "role",
+      "category",
+      "avenue",
+      "avenues",
+      "faculty",
+      "image",
+      "bio",
+      "email",
+      "achievements",
+      "linkedin",
+      "instagram",
+      "order",
+    ]);
+
     for (const [key, value] of Object.entries(body)) {
+      if (!allowedKeys.has(key)) continue;
+
       if (key === "linkedin") {
         const raw = value ? String(value).trim() : "";
         const valid =
@@ -44,12 +62,12 @@ export async function PATCH(request, { params }) {
         updateData[key] = valid ? sanitizeUrl(raw) : "";
       } else if (key === "image") {
         updateData[key] = value ? sanitizeUrl(value) : "";
-      } else if (key === "achievements") {
+      } else if (key === "achievements" || key === "avenues") {
         updateData[key] = Array.isArray(value) ? value.map(sanitizeInput) : [];
+      } else if (key === "order") {
+        updateData[key] = Number.isFinite(Number(value)) ? Number(value) : 0;
       } else if (typeof value === "string") {
         updateData[key] = sanitizeInput(value);
-      } else {
-        updateData[key] = value;
       }
     }
 
@@ -62,14 +80,26 @@ export async function PATCH(request, { params }) {
       );
     }
 
-    // Auto-clean previous headshot if replaced with a new photo
     if (updateData.image && existing.image && existing.image !== updateData.image) {
       deleteCloudinaryFile(existing.image).catch((err) =>
         console.warn("[Team Auto-Cleanup] Previous photo deletion note:", err.message)
       );
     }
 
-    const updated = await TeamMember.findByIdAndUpdate(id, updateData, { new: true });
+    const updated = await TeamMember.findByIdAndUpdate(
+      id,
+      { $set: updateData },
+      { new: true }
+    );
+
+    await logSecurityEvent({
+      eventType: "TEAM_MODIFIED",
+      severity: "INFO",
+      actor: { email: auth.email, role: auth.role },
+      request,
+      outcome: "SUCCESS",
+      details: { action: "update", memberId: id },
+    });
 
     return NextResponse.json({
       success: true,
@@ -85,9 +115,8 @@ export async function PATCH(request, { params }) {
   }
 }
 
-// DELETE /api/team/[id] - Delete team member (Admin Only)
 export async function DELETE(request, { params }) {
-  const auth = requireAdmin(request, ["super_admin", "project_editor"]);
+  const auth = await requireAdmin(request, ["super_admin", "project_editor"]);
   if (!auth.authorized) {
     return auth.response;
   }
@@ -111,7 +140,6 @@ export async function DELETE(request, { params }) {
       );
     }
 
-    // Auto-clean headshot photo from Cloudinary
     if (existing.image) {
       deleteCloudinaryFile(existing.image).catch((err) =>
         console.warn("[Team Auto-Cleanup] Photo deletion note:", err.message)
@@ -119,6 +147,15 @@ export async function DELETE(request, { params }) {
     }
 
     const deleted = await TeamMember.findByIdAndDelete(id);
+
+    await logSecurityEvent({
+      eventType: "TEAM_MODIFIED",
+      severity: "MEDIUM",
+      actor: { email: auth.email, role: auth.role },
+      request,
+      outcome: "SUCCESS",
+      details: { action: "delete", memberId: id, memberName: existing.name },
+    });
 
     return NextResponse.json({
       success: true,
